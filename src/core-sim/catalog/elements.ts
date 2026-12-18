@@ -1,0 +1,48 @@
+// Pure-TS periodic table used by core-sim (no DOM/React/Three dependencies).
+const symbols = 'H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og'.split(' ')
+const masses = '1.008 4.003 6.94 9.012 10.81 12.011 14.007 15.999 18.998 20.18 22.99 24.305 26.982 28.085 30.974 32.06 35.45 39.948 39.098 40.078 44.956 47.867 50.942 51.996 54.938 55.845 58.933 58.693 63.546 65.38 69.723 72.63 74.922 78.971 79.904 83.798 85.468 87.62 88.906 91.224 92.906 95.95 98 101.07 102.91 106.42 107.87 112.41 114.82 118.71 121.76 127.6 126.9 131.29 132.91 137.33 138.91 140.12 140.91 144.24 145 150.36 151.96 157.25 158.93 162.5 164.93 167.26 168.93 173.05 174.97 178.49 180.95 183.84 186.21 190.23 192.22 195.08 196.97 200.59 204.38 207.2 208.98 209 210 222 223 226 227 232.04 231.04 238.03 237 244 243 247 247 251 252 257 258 259 266 267 268 269 270 269 278 281 282 285 286 289 290 293 294'.split(' ').map(Number)
+export const ATOMIC_MASS: Record<string, number> = Object.fromEntries(symbols.map((s, i) => [s, masses[i]]))
+export const ELEMENT_SYMBOLS = symbols
+
+export function parseFormulaUnits(formula: string): Record<string, number> {
+  const clean = formula.split(':')[0]
+  const out: Record<string, number> = {}
+  const add = (src: string, mult: number) => {
+    for (const m of src.matchAll(/(?:([A-Z][a-z]?)|(([^)]+)))(\d*)/g)) {
+      const n = mult * Number(m[3] || 1)
+      if (m[1]) out[m[1]] = (out[m[1]] ?? 0) + n
+      else add(m[2], n)
+    }
+  }
+  for (const part of clean.split('·')) {
+    const lead = Number(part.match(/^(\d+)/)?.[1] ?? 1)
+    add(part.replace(/^\d+/, ''), lead)
+  }
+  return out
+}
+
+export function formulaMolarMass(formula: string): number {
+  let total = 0
+  const clean = formula.split(':')[0]
+  for (const part of clean.split('·')) {
+    const prefix = Number(part.match(/^(\d+)/)?.[1] ?? 1)
+    const body = part.replace(/^\d+/, '')
+    const visit = (s: string): number => {
+      let sum = 0
+      for (const m of s.matchAll(/(?:([A-Z][a-z]?)|(([^)]+)))(\d*)/g)) {
+        const n = Number(m[3] || 1)
+        if (m[1]) sum += (ATOMIC_MASS[m[1]] ?? 0) * n
+        else sum += visit(m[2]) * n
+      }
+      return sum
+    }
+    total += visit(body) * prefix
+  }
+  return total
+}
+
+/** Format a formula with unicode subscripts while preserving hydrate stoichiometry. */
+export function formatFormula(id: string): string {
+  const sub = (s: string) => s.replace(/(?<!·\d*)\d/g, (n) => '₀₁₂₃₄₅₆₇₈₉'[+n])
+  return sub(id.split(':')[0])
+}
