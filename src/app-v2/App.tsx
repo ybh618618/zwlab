@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import {
   BookOpenCheck,
   CircleHelp,
@@ -6,6 +6,7 @@ import {
   FileText,
   FlaskConical,
   Gauge,
+  MoreHorizontal,
   Package,
   PanelLeftOpen,
   PanelRightOpen,
@@ -45,6 +46,7 @@ export default function App() {
   const sound = useV2((s) => s.sound)
   const reducedMotion = useV2((s) => s.reducedMotion)
   const saved = useV2((s) => s.saved)
+  const [moreOpen, setMoreOpen] = useState(false)
 
   useEffect(() => {
     const stop = startSimulation()
@@ -74,7 +76,8 @@ export default function App() {
         target instanceof HTMLSelectElement ||
         target?.isContentEditable
       if (e.key === 'Escape') {
-        if (dialog) actions.setUi({ dialog: null })
+        if (moreOpen) setMoreOpen(false)
+        else if (dialog) actions.setUi({ dialog: null })
         else if (drawer) actions.setUi({ drawer: '' })
         else if (selection.length) actions.select([])
         return
@@ -96,9 +99,10 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dialog, drawer, selection.length])
+  }, [dialog, drawer, selection.length, moreOpen])
 
   const openDialog = (name: 'console' | 'tasks' | 'plugins' | 'sensors' | 'report' | 'settings' | 'help') => {
+    setMoreOpen(false)
     actions.setUi({ dialog: name, drawer: '' })
   }
 
@@ -228,7 +232,17 @@ export default function App() {
           </button>
           <button
             type="button"
-            className="v2-iconBtn"
+            className="v2-iconBtn v2-mobileOnly"
+            aria-label="更多功能"
+            aria-expanded={moreOpen}
+            data-v2-action="open-more"
+            onClick={() => setMoreOpen((v) => !v)}
+          >
+            <MoreHorizontal size={18} />
+          </button>
+          <button
+            type="button"
+            className="v2-iconBtn v2-desktopOnly"
             aria-label="使用帮助"
             data-v2-action="open-help"
             onClick={() => openDialog('help')}
@@ -236,6 +250,40 @@ export default function App() {
             <CircleHelp size={17} />
           </button>
         </nav>
+        {moreOpen && (
+          <>
+            <div className="v2-moreCover" onClick={() => setMoreOpen(false)} />
+            <div className="v2-moreMenu" role="menu" aria-label="更多功能">
+              <button type="button" role="menuitem" className="v2-moreItem" data-v2-action="more-sensors" onClick={() => openDialog('sensors')}>
+                <Gauge size={16} /> 传感器
+              </button>
+              <button type="button" role="menuitem" className="v2-moreItem" data-v2-action="more-report" onClick={() => openDialog('report')}>
+                <FileText size={16} /> 报告
+              </button>
+              <button type="button" role="menuitem" className="v2-moreItem" data-v2-action="more-plugins" onClick={() => openDialog('plugins')}>
+                <Package size={16} /> 插件
+              </button>
+              <button type="button" role="menuitem" className="v2-moreItem" data-v2-action="more-settings" onClick={() => openDialog('settings')}>
+                <Settings size={16} /> 设置
+              </button>
+              <button type="button" role="menuitem" className="v2-moreItem" data-v2-action="more-help" onClick={() => openDialog('help')}>
+                <CircleHelp size={16} /> 使用帮助
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="v2-moreItem"
+                data-v2-action="more-sound"
+                onClick={() => {
+                  setMoreOpen(false)
+                  actions.setUi({ sound: !sound })
+                }}
+              >
+                {sound ? <Volume2 size={16} /> : <VolumeX size={16} />} {sound ? '关闭音效' : '开启音效'}
+              </button>
+            </div>
+          </>
+        )}
       </header>
 
       <main className="v2-main">
