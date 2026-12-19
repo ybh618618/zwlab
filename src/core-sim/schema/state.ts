@@ -37,6 +37,7 @@ export const speciesSpecSchema = z.object({
   stages: z.array(z.enum(['初中', '高中必修', '高中选修'])).optional(),
   functionalGroups: z.array(z.string()).optional(),
   elementFormula: z.string().optional(),
+  charge: z.number().int().optional(),
 })
 
 export const liquidPhaseSchema = z.object({

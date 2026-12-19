@@ -19,6 +19,11 @@ import {
   NotebookPen,
   Trash2,
   Presentation,
+  Microscope,
+  FolderKanban,
+  Activity,
+  Puzzle,
+  ListChecks,
 } from 'lucide-react'
 import { useSound, switchSound } from '../model/audio'
 import { clsx } from 'clsx'
@@ -95,6 +100,9 @@ const nav = [
   ['实验工作台', FlaskConical, null],
   ['方程式库', Atom, 'library'],
   ['元素周期表', Grid3X3, 'elements'],
+  ['微观与晶体', Microscope, 'micro'],
+  ['实验控制台', FolderKanban, 'console'],
+  ['传感器记录仪', Activity, 'sensors'],
 ] as const
 export function Header() {
   const audible = useSound((s) => s.enabled)
@@ -166,6 +174,10 @@ export function Header() {
               <FolderOpen />
               我的实验
             </button>
+            <button onClick={() => open('console')}>
+              <FolderKanban />
+              实验控制台
+            </button>
             <hr />
             {nav.slice(1).map(([name, Icon, d]) => (
               <button key={name} onClick={() => open(d)}>
@@ -173,6 +185,14 @@ export function Header() {
                 {name}
               </button>
             ))}
+            <button onClick={() => open('plugins')}>
+              <Puzzle />
+              插件管理
+            </button>
+            <button onClick={() => open('assessment')}>
+              <ListChecks />
+              考评评分单
+            </button>
             <hr />
             <button
               onClick={() => {

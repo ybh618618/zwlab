@@ -1,5 +1,5 @@
+import { useState } from 'react'
 import { plume } from '../model/phenomena'
-import { useEffect, useState } from 'react'
 import {
   SlidersHorizontal,
   History,
@@ -8,7 +8,6 @@ import {
   Flame,
   Droplets,
   Plus,
-  PaintBucket,
   Thermometer,
   RefreshCw,
   Eraser,
@@ -22,15 +21,14 @@ import {
   PackageOpen,
   NotebookPen,
   ArrowDownToLine,
-  Settings2,
   Trash2,
+  Gauge,
+  FlaskConical,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { devices } from '../model/apparatus'
-import { molar } from '../model/elements'
-import { liquid } from '../model/phenomena'
 import { chemicals as db, indicators, round, rules } from '../model/chemistry'
-import { valveOpen, hasBottleCap, empty, ids, liquids, pH, phColor, role, type Vessel } from '../model/engine'
+import { valveOpen, hasBottleCap, empty, liquids, pH, phColor, role, solids, gases, type Vessel } from '../model/engine'
 import {
   get,
   byId,
@@ -40,6 +38,7 @@ import {
   toggleLamp,
   setBottleCap,
   setStockConcentration,
+  setVesselStopcock,
   adjustableScoop,
   setScoopMass,
   set,
@@ -58,8 +57,16 @@ import {
 } from '../model/store'
 import { Artwork } from './Artwork'
 import { ChemDot, IconBtn, Empty, chemName } from './Common'
+import { MeniscusLoupe } from '../app-ui/bench/MeniscusLoupe'
+import { isStopcockVessel, STOPCOCK_UI, stopcockOf } from '../app-ui/gestures/stopcock'
+import { formatEquation, formatNumber, massFractionPercent, molarityOf } from '../app-ui/domain/units'
+import { vesselPressureKPa } from '../app-ui/state/sensors'
+import { isLightSensitive } from '../app-ui/search/lexicon'
+import type { LabVessel } from '../app-ui/state/schema'
+
 export function Logs() {
   const logs = useLab((s) => s.lab.logs)
+  const symbol = useLab((s) => s.equationSymbol)
   return logs.length ? (
     <ol className="logs">
       {logs.map(({ text, rule, time, type }, i) => (
@@ -67,7 +74,7 @@ export function Logs() {
           <time>{time}</time>
           <div>
             {text}
-            {rule != null && rules[rule] && <b>{rules[rule].eq}</b>}
+            {rule != null && rules[rule] && <b>{formatEquation(rules[rule].eq, symbol)}</b>}
           </div>
         </li>
       ))}
@@ -76,55 +83,185 @@ export function Logs() {
     <Empty>暂无操作记录</Empty>
   )
 }
+
+/** Phase-separated contents with molarity and density-corrected mass fraction (wt%). */
 export function Contents({ v }: { v: Vessel }) {
-  const contents = ids(v).concat(v.vol && !liquids(v).length ? ['H2O'] : [], v.indicator ? [v.indicator] : [])
+  const scientific = useLab((s) => s.scientificNotation)
+  const [editing, setEditing] = useState<string | null>(null)
+  const aqueous = liquids(v)
+  const solidList = solids(v)
+  const gasList = gases(v)
+  const indicatorList = Array.from(
+    new Set([...(v as LabVessel).indicators || [], ...(v.indicator ? [v.indicator] : [])]),
+  )
+  const hasWater = v.vol > 0 && aqueous.length === 0
   return (
-    <div className="contents">
-      {!contents.length ? (
+    <div className="contents phased">
+      {!aqueous.length && !hasWater && !solidList.length && !gasList.length && !indicatorList.length && (
         <p className="muted">容器为空，请添加试剂</p>
-      ) : (
-        contents.map((s) => {
-          const c = db[s],
-            single = v.vol && (c?.phase === 'aq' || c?.phase === 'l') && liquids(v).length <= 1
-          return (
+      )}
+      {(aqueous.length > 0 || hasWater) && (
+        <div className="phaseGroup" data-phase="liquid">
+          <h5>液相</h5>
+          {aqueous.map((s) => {
+            const c = db[s]
+            const molarity = molarityOf(v, s)
+            const wt = massFractionPercent(v, s)
+            const editable = v.stock === s && s !== 'H2O'
+            return (
+              <div className="row" key={s}>
+                <ChemDot s={s} />
+                <div>
+                  {chemName(s)}
+                  <small>
+                    {c?.formula || '指示剂'} · {formatNumber(molarity, scientific)} mol/L · {round(wt, 2)} wt%
+                    {editable && <span className="editHint">（双击浓度修改）</span>}
+                  </small>
+                </div>
+                {editing === s && editable ? (
+                  <input
+                    className="concEditor"
+                    type="number"
+                    min={0}
+                    max={20}
+                    step="any"
+                    defaultValue={round(molarity, 3)}
+                    autoFocus
+                    aria-label="溶液浓度 mol/L"
+                    onBlur={(e) => {
+                      const n = e.currentTarget.valueAsNumber
+                      if (Number.isFinite(n)) {
+                        try {
+                          setStockConcentration(v.id, n)
+                        } catch (error) {
+                          alert(error instanceof Error ? error.message : '浓度无效')
+                        }
+                      }
+                      setEditing(null)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.currentTarget.blur()
+                      if (e.key === 'Escape') setEditing(null)
+                    }}
+                  />
+                ) : (
+                  <span
+                    className={editable ? 'editableValue' : undefined}
+                    title={editable ? '双击修改浓度（0–20 mol/L）' : undefined}
+                    onDoubleClick={() => editable && setEditing(s)}
+                  >
+                    {formatNumber(v.mix[s] || 0, scientific)} mmol
+                  </span>
+                )}
+              </div>
+            )
+          })}
+          {hasWater && (
+            <div className="row" key="water">
+              <ChemDot s="H2O" />
+              <div>
+                蒸馏水
+                <small>H₂O · {round(v.vol)} mL</small>
+              </div>
+              <span>溶剂</span>
+            </div>
+          )}
+        </div>
+      )}
+      {solidList.length > 0 && (
+        <div className="phaseGroup" data-phase="solid">
+          <h5>固相</h5>
+          {solidList.map((s) => (
             <div className="row" key={s}>
               <ChemDot s={s} />
               <div>
                 {chemName(s)}
-                <small>
-                  {c?.formula || '指示剂'}
-                  {v.vol > 0 && v.mix[s] && single ? ` · ${round(v.mix[s] / v.vol, 3)} mol/L` : ''}
-                </small>
+                <small>{db[s]?.formula || s} · 固体</small>
               </div>
-              <span>
-                {indicators[s] ? '已加入' : single ? `${round(v.vol)} mL` : `${round(v.mix[s], 3)} mmol`}
-              </span>
+              <span>{round(v.mix[s], 3)} mmol</span>
             </div>
-          )
-        })
+          ))}
+        </div>
+      )}
+      {gasList.length > 0 && (
+        <div className="phaseGroup" data-phase="gas">
+          <h5>气相</h5>
+          {gasList.map((s) => (
+            <div className="row" key={s}>
+              <ChemDot s={s} />
+              <div>
+                {chemName(s)}
+                <small>{db[s]?.formula || s} · 气体</small>
+              </div>
+              <span>{round(v.mix[s], 3)} mmol</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {indicatorList.length > 0 && (
+        <div className="phaseGroup" data-phase="indicator">
+          <h5>指示剂</h5>
+          {indicatorList.map((s) => (
+            <div className="row" key={s}>
+              <ChemDot s={s} />
+              <div>
+                {chemName(s)}
+                <small>{indicators[s] || s} · 已加入</small>
+              </div>
+              <span>显示剂</span>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   )
 }
-function Clock({ v }: { v: Vessel }) {
-  const [time, tick] = useState(Date.now())
-  useEffect(() => {
-    if (v.on) {
-      const timer = setInterval(() => tick(Date.now()), 100)
-      return () => clearInterval(timer)
-    }
-  }, [v.on])
-  const elapsed = () => (v.on ? Math.max(0, time - (v.elapsed || 0)) : v.elapsed || 0)
+
+export function GaugeBar({ v }: { v: Vessel }) {
+  const scientific = useLab((s) => s.scientificNotation)
+  const pressure = vesselPressureKPa(v)
+  const ph = pH(v)
   return (
-    <>
-      <h2>{(elapsed() / 1000).toFixed(1)} s</h2>
+    <div className="gaugeBar" role="group" aria-label="实时仪表">
+      <div>
+        <Droplets size={14} />
+        <span>体积</span>
+        <strong>{formatNumber(v.vol, scientific)}</strong>
+        <small>mL</small>
+      </div>
+      <div>
+        <Thermometer size={14} />
+        <span>温度</span>
+        <strong>{formatNumber(v.temp, scientific)}</strong>
+        <small>℃</small>
+      </div>
+      <div>
+        <FlaskConical size={14} />
+        <span>pH</span>
+        <strong style={{ color: ph == null ? '#93a4bb' : phColor(ph) }}>{ph?.toFixed(1) ?? '—'}</strong>
+      </div>
+      <div>
+        <Gauge size={14} />
+        <span>压强</span>
+        <strong>{pressure != null ? formatNumber(pressure, scientific) : '—'}</strong>
+        <small>kPa</small>
+      </div>
+    </div>
+  )
+}
+
+function Clock({ v }: { v: Vessel }) {
+  const elapsed = Math.max(0, (v as LabVessel).elapsed || 0)
+  return (
+    <div className="stopwatch">
+      <h2 aria-label="秒表相对时长">{(elapsed / 1000).toFixed(1)} s</h2>
       <div className="actionGrid">
         <button
+          type="button"
           onClick={() =>
             update(v.id, (t) => {
-              t.elapsed = Date.now() - elapsed()
+              if (role(t) !== 'timer') return
               t.on = !t.on
-              tick(Date.now())
             })
           }
         >
@@ -132,9 +269,11 @@ function Clock({ v }: { v: Vessel }) {
           {v.on ? '暂停' : '开始'}
         </button>
         <button
+          type="button"
           onClick={() =>
             update(v.id, (t) => {
-              t.elapsed = 0
+              if (role(t) !== 'timer') return
+              ;(t as LabVessel).elapsed = 0
               t.on = false
             })
           }
@@ -143,9 +282,62 @@ function Clock({ v }: { v: Vessel }) {
           复位
         </button>
       </div>
-    </>
+    </div>
   )
 }
+
+function StopcockControl({ v }: { v: Vessel }) {
+  const items = useLab((s) => s.lab.items)
+  const current = stopcockOf(v)
+  const target = (v as LabVessel).stopcockTarget || 0
+  const candidates = items.filter((item) => item.id !== v.id && item.cap > 0 && item.key !== 'gasBag')
+  return (
+    <div className="stopcockControl">
+      <div className="capline">
+        <b>旋塞控流</b>
+        <span className="muted">{STOPCOCK_UI.find((s) => s.state === current)?.hint}</span>
+      </div>
+      <label className="stopcockTarget">
+        接收容器
+        <select
+          aria-label="旋塞滴定接收容器"
+          value={target}
+          onChange={(e) => {
+            const id = Number(e.currentTarget.value)
+            if (id) setVesselStopcock(v.id, current, id)
+          }}
+        >
+          <option value={0}>请选择</option>
+          {candidates.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="actionGrid stopcockStates" role="group" aria-label="旋塞状态">
+        {STOPCOCK_UI.map((item) => (
+          <button
+            key={item.state}
+            type="button"
+            aria-pressed={current === item.state}
+            className={current === item.state ? 'active' : ''}
+            onClick={() => {
+              if (item.state !== 'closed' && !target) {
+                alert('请先选择旋塞滴定的接收容器')
+                return
+              }
+              setVesselStopcock(v.id, item.state, target || undefined)
+            }}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 const verbs: Record<string, string> = {
   heat: '选择加热对象',
   electric: '选择电解对象',
@@ -158,16 +350,13 @@ const verbs: Record<string, string> = {
   seal: '塞紧 / 打开',
   spoon: '添加固体药品',
 }
+
 function DeviceSettings({ v }: { v: Vessel }) {
-  const [unit, setUnit] = useState('mol/L')
   const lab = useLab((s) => s.lab)
   const scoop = adjustableScoop(lab, v)
-  const stock = v.stock && !indicators[v.stock] && liquid(v.stock) && v.stock !== 'H2O' ? v.stock : undefined
-  const factor = stock && unit === '%' ? molar(stock) / 10 : 1
-  const concentration = stock && v.vol ? ((v.mix[stock] || 0) / v.vol) * factor : 0
   return (
-    <details className="objectSettings" open>
-      <summary>设置</summary>
+    <details className="objectSettings">
+      <summary>外观与标注</summary>
       <div className="form">
         {(['topLabel', 'bottomLabel'] as const).map((side, index) => (
           <label key={side}>
@@ -250,42 +439,27 @@ function DeviceSettings({ v }: { v: Vessel }) {
             />
           </label>
         )}
-        {stock && !!v.vol && (
-          <>
-            <label>
-              浓度显示
-              <select value={unit} onChange={(e) => setUnit(e.currentTarget.value)}>
-                <option>mol/L</option>
-                <option value="%">质量分数（模拟估算）</option>
-              </select>
-            </label>
-            <label>
-              溶液浓度（{unit}）
-              <input
-                type="number"
-                min={0}
-                max={unit === '%' ? 100 : 25}
-                step="any"
-                key={`${unit}-${concentration}`}
-                defaultValue={round(concentration, 3)}
-                onBlur={(e) => {
-                  const n = e.currentTarget.valueAsNumber
-                  if (Number.isFinite(n) && n !== round(concentration, 3))
-                    setStockConcentration(v.id, n / factor)
-                }}
-              />
-            </label>
-          </>
+        {v.stock && (
+          <p className="muted">
+            试剂瓶：{chemName(v.stock)}
+            {isLightSensitive(v.stock) ? '（光敏 · 棕色瓶）' : ''}
+          </p>
         )}
       </div>
     </details>
   )
 }
+
 function DeviceInfo({ v }: { v: Vessel }) {
   const r = role(v),
     items = useLab((s) => s.lab.items),
     ph = pH(v),
     [expanded, more] = useState(false)
+  const lab = useLab((s) => s.lab)
+  const scoop = adjustableScoop(lab, v)
+  const isLong = v.key === 'long'
+  const pipette = r === 'pipette' && !isLong
+  const measuring = ['cylinder', 'buret', 'rubberBuret', 'vol', 'pipette'].includes(v.key)
   const detach = () => move(v.id, v.x - 110, v.y)
   return (
     <div className="details">
@@ -306,7 +480,11 @@ function DeviceInfo({ v }: { v: Vessel }) {
           </p>
         </div>
       </div>
-      <DeviceSettings key={v.id} v={v} />
+      {scoop && (
+        <div className="scoopBubble" role="status" aria-label="药匙克数气泡">
+          {v.name}：{scoop.current.toFixed(3)} g / {scoop.key}
+        </div>
+      )}
       {v.holder && (
         <button className="secondary wide" onClick={detach}>
           <Unlink />
@@ -343,6 +521,7 @@ function DeviceInfo({ v }: { v: Vessel }) {
               </button>
             </div>
           )}
+          <DeviceSettings key={v.id} v={v} />
         </>
       ) : v.cap > 0 ? (
         <>
@@ -351,22 +530,7 @@ function DeviceInfo({ v }: { v: Vessel }) {
               {v.sealed ? '打开瓶盖' : '盖上瓶盖'}
             </button>
           )}
-          <div className="measures">
-            <div>
-              <span>
-                <Droplets size={15} />
-                液体体积
-              </span>
-              <strong>{round(v.vol)}</strong> mL
-            </div>
-            <div>
-              <span>
-                <Thermometer size={16} />
-                温度
-              </span>
-              <strong>{round(v.temp, 1)}</strong> °C
-            </div>
-          </div>
+          <GaugeBar v={v} />
           <div className="ph">
             <div>
               <span>pH 值</span>
@@ -406,11 +570,11 @@ function DeviceInfo({ v }: { v: Vessel }) {
           </div>
           <div className="actionGrid">
             <button
-              onClick={() => pourDialog(v.id, r === 'pipette' ? '滴加' : '倾倒')}
+              onClick={() => pourDialog(v.id, pipette ? '滴加' : '倾倒')}
               disabled={v.sealed || empty(v)}
             >
-              <PaintBucket />
-              {r === 'pipette' ? '滴加' : '倾倒'}
+              <Droplets />
+              {pipette ? '滴加' : '倾倒'}
             </button>
             <button
               onClick={() => {
@@ -428,19 +592,15 @@ function DeviceInfo({ v }: { v: Vessel }) {
             </button>
             <button onClick={() => show('trigger')}>
               <Flame />
-              加热
+              反应条件
             </button>
             <button disabled={empty(v)} onClick={() => wash(v.id)}>
               <Eraser />
               洗净
             </button>
           </div>
-          {(expanded || r === 'pipette' || r === 'vol' || r === 'evap' || r === 'distill') && (
+          {(expanded || pipette || r === 'vol' || r === 'evap' || r === 'distill') && (
             <div className="actionGrid extra">
-              <button onClick={() => show('trigger')}>
-                <Settings2 />
-                条件
-              </button>
               <button onClick={() => show('titrate')}>滴定曲线</button>
               <button onClick={() => show('evap')}>蒸发</button>
               <button onClick={() => pourDialog(v.id, '过滤')}>过滤</button>
@@ -458,7 +618,7 @@ function DeviceInfo({ v }: { v: Vessel }) {
               )}
               <button onClick={() => coolVessel(v.id)}>冷却</button>
               {r === 'vol' && <button onClick={() => fillToMark(v.id)}>定容</button>}
-              {r === 'pipette' && (
+              {pipette && (
                 <button onClick={() => show('setup')}>
                   <ArrowDownToLine />
                   吸取
@@ -466,12 +626,15 @@ function DeviceInfo({ v }: { v: Vessel }) {
               )}
             </div>
           )}
+          {isStopcockVessel(v) && <StopcockControl v={v} />}
+          {measuring && !isLong && <MeniscusLoupe v={v} />}
           {v.to && (
             <button className="secondary wide" onClick={() => unlink(v.id)}>
               <Unlink />
               断开与{byId(get().lab, v.to)?.name}的连接
             </button>
           )}
+          <DeviceSettings key={v.id} v={v} />
         </>
       ) : (
         <>
@@ -517,6 +680,7 @@ function DeviceInfo({ v }: { v: Vessel }) {
               )}
             </>
           )}
+          <DeviceSettings key={v.id} v={v} />
           <button className="secondary wide danger" onClick={() => remove(v.id)}>
             <Trash2 />
             移除
@@ -526,6 +690,7 @@ function DeviceInfo({ v }: { v: Vessel }) {
     </div>
   )
 }
+
 export function Inspector() {
   const v = useLab((s) => byId(s.lab)),
     drawer = useLab((s) => s.drawer)

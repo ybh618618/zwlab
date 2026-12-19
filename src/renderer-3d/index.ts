@@ -1,0 +1,17 @@
+// renderer-3d public surface: optics, vessel/liquid shaders, solids, gases,
+// unified particles, tubes, crystal/micro views, scene manager and bench scene.
+export * from './resources'
+export * from './optical'
+export * from './vesselMesh'
+export * from './solidRenderer'
+export * from './gasRenderer'
+export * from './particleSystem'
+export * from './tubeRenderer'
+export * from './crystalViewer'
+export * from './microView'
+export * from './sceneManager'
+export * from './sharedRenderer'
+export * from './benchScene'
+export * from './Bench3D'
+export * from './CrystalViewer'
+export * from './MicroView'

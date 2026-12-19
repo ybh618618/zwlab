@@ -9,7 +9,6 @@ import {
   get,
   record,
   replace,
-  schema,
   show,
   set,
   toast,
@@ -17,8 +16,7 @@ import {
   useLab,
   type Lab,
 } from '../model/store'
-import { listContent, pH } from '../model/engine'
-import { chemicals, round, rules } from '../model/chemistry'
+import { chemicals, rules } from '../model/chemistry'
 import { devices } from '../model/apparatus'
 import { ActionForm, AddForm, Submit } from './Actions'
 import { IconBtn } from './Common'
@@ -33,6 +31,18 @@ import {
   useSound,
 } from '../model/audio'
 import type { Sound } from '../model/audio/patches'
+import { Console } from '../app-ui/console/Console'
+import { PluginsPanel } from '../app-ui/console/Plugins'
+import { SensorPlot } from '../app-ui/bench/SensorPlot'
+import { MicroView } from '../app-ui/bench/MicroView'
+import { CurriculumBar } from '../app-ui/panels/Curriculum'
+import { Assessment } from '../app-ui/panels/Assessment'
+import { parseImportText, parseLegacyFiles } from '../app-ui/console/storage'
+import {
+  buildMarkdownReport,
+  downloadTextFile,
+  openPrintableReport,
+} from '../app-ui/console/report'
 const titles = {
   titrate: '酸碱滴定 · pH 曲线',
   add: '添加试剂',
@@ -54,7 +64,12 @@ const titles = {
   records: '实验记录',
   example: '恢复示例',
   notes: '实验笔记',
-}
+  console: '实验控制台',
+  micro: '微观与晶体',
+  plugins: '插件管理',
+  assessment: '考评评分单',
+  sensors: '传感器记录仪',
+} as const
 function download(name: string, body: string) {
   const url = URL.createObjectURL(new Blob([body], { type: 'text/plain;charset=utf-8' }))
   const a = document.createElement('a')
@@ -63,20 +78,10 @@ function download(name: string, body: string) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 2000)
 }
-function report(l: Lab) {
-  return `# ${l.name} · 知微化学实验报告\n\n${new Date().toLocaleString()}\n\n## 实验器材与内容物\n${l.items.map((v) => `- ${v.name} #${v.id} ${v.cap ? `${listContent(v)}　${round(v.vol)} mL　${round(v.temp)} °C　pH ≈ ${pH(v) ?? '—'}` : ''}`).join('\n')}\n\n## 操作与现象\n${l.logs
-    .slice()
-    .reverse()
-    .map((a) => `${a.time}　${a.text} ${a.rule != null ? rules[a.rule]?.eq || '' : ''}`)
-    .join('\n\n')}\n\n## 笔记与结论\n${l.notes || ''}\n\n本报告来自虚拟实验，模拟数据不用于实际实验。`
-}
 const filesKey = 'zhiwei.files.1'
+/** Safe per-entry validation: one corrupt save never wipes the rest of the list. */
 function getFiles(): Lab[] {
-  try {
-    return schema.array().parse(JSON.parse(localStorage.getItem(filesKey) || '[]'))
-  } catch {
-    return []
-  }
+  return parseLegacyFiles().valid
 }
 function Files() {
   const l = useLab((s) => s.lab),
@@ -137,7 +142,9 @@ function Files() {
           if (!file) return
           try {
             if (file.size > 2e6) throw Error()
-            replace(schema.parse(JSON.parse(await file.text())))
+            const result = parseImportText(await file.text())
+            if (!result.labs.length) throw Error(result.errors[0])
+            replace(result.labs[0])
             toast('实验导入成功')
           } catch {
             toast('不是有效的实验文件，或文件超过 2 MB')
@@ -148,6 +155,9 @@ function Files() {
       <button className="secondary" onClick={() => show('records')}>
         <NotebookPen />
         笔记和报告
+      </button>
+      <button className="secondary" onClick={() => show('console')}>
+        打开实验控制台（文件夹 / 回收站 / 搜索）
       </button>
       <div className="capline">
         <b>本机存档 · {files.length}</b>
@@ -230,7 +240,15 @@ function Edit() {
 }
 function Records() {
   const l = useLab((s) => s.lab),
+    initial = useLab((s) => s.initialSnapshot),
+    thumbnail = useLab((s) => s.thumbnail),
     [notes, edit] = useState(l.notes || '')
+  const reportOptions = {
+    lab: { ...l, notes },
+    initial,
+    thumbnail,
+    studentConclusion: notes,
+  }
   return (
     <>
       <div className="form">
@@ -260,9 +278,21 @@ function Records() {
             <Save />
             保存笔记
           </button>
-          <button onClick={() => download(l.name + '.md', report({ ...l, notes }))}>
+          <button
+            onClick={() =>
+              downloadTextFile(
+                l.name + '.md',
+                buildMarkdownReport(reportOptions),
+                'text/markdown;charset=utf-8',
+              )
+            }
+          >
             <Download />
             导出实验报告
+          </button>
+          <button onClick={() => openPrintableReport(reportOptions)}>
+            <Download />
+            打印 / 导出 HTML 报告
           </button>
         </div>
       </div>
@@ -287,20 +317,84 @@ const samples: [Sound, string][] = [
   ['crystal', '结晶反馈'],
 ]
 function Settings() {
-  const { background, motion, explosionDuration } = useLab(),
+  const {
+      background,
+      theme,
+      motion,
+      explosionDuration,
+      equationSymbol,
+      scientificNotation,
+      cobaltGlass,
+      easterEgg,
+    } = useLab(),
     { enabled, volume, continuous } = useSound(),
     [sample, setSample] = useState<Sound>('glass-light')
   useEffect(() => () => cancelSound('audition'), [])
   return (
     <div className="form">
       <label>
+        界面主题
+        <select value={theme} onChange={(e) => set({ theme: e.currentTarget.value as any })}>
+          {['默认', '白色', '灰色', '深色'].map((color) => (
+            <option key={color}>{color}</option>
+          ))}
+        </select>
+      </label>
+      <label>
         背景颜色
-        <select value={background} onChange={(e) => set({ background: e.currentTarget.value })}>
+        <select value={background} onChange={(e) => set({ background: e.currentTarget.value as any })}>
           {['默认', '白色', '浅灰'].map((color) => (
             <option key={color}>{color}</option>
           ))}
         </select>
       </label>
+      <label>
+        方程式连接符
+        <select
+          value={equationSymbol}
+          onChange={(e) => set({ equationSymbol: e.currentTarget.value as any })}
+        >
+          <option value="=">等号（=）</option>
+          <option value="→">箭头（→）</option>
+          <option value="⇌">可逆（⇌）</option>
+        </select>
+      </label>
+      <div className="settingsChecks">
+        <label>
+          <input
+            type="checkbox"
+            checked={scientificNotation}
+            onChange={(e) => set({ scientificNotation: e.currentTarget.checked })}
+          />
+          科学计数法显示数值
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={cobaltGlass}
+            onChange={(e) => set({ cobaltGlass: e.currentTarget.checked })}
+          />
+          蓝色钴玻璃滤镜
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={easterEgg}
+            onChange={(e) => set({ easterEgg: e.currentTarget.checked })}
+          />
+          趣味彩蛋（不死图腾，默认关闭）
+        </label>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => {
+            set({ onboardingDone: false, onboardingStep: 0 })
+            show(null)
+          }}
+        >
+          重新显示 4 步新手引导
+        </button>
+      </div>
       <label>
         仿真动效
         <select
@@ -510,10 +604,30 @@ export function Dialogs() {
       body = <Library />
       break
     case 'courses':
-      body = <Courses />
+      body = (
+        <>
+          <CurriculumBar />
+          <Courses />
+        </>
+      )
       break
     case 'elements':
       body = <Elements />
+      break
+    case 'console':
+      body = <Console />
+      break
+    case 'micro':
+      body = <MicroView />
+      break
+    case 'plugins':
+      body = <PluginsPanel />
+      break
+    case 'assessment':
+      body = <Assessment />
+      break
+    case 'sensors':
+      body = <SensorPlot />
       break
     case 'records':
       body = <Records />

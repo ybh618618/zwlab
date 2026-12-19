@@ -1,6 +1,21 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { get, set, show, save, useLab, undo, remove, pick, selected, place, update } from './model/store'
+import {
+  get,
+  set,
+  show,
+  save,
+  useLab,
+  undo,
+  remove,
+  pick,
+  selected,
+  place,
+  nudgeSelection,
+  replace,
+  toast,
+  hydrateWorkbenchFromIDB,
+} from './model/store'
 import { Header } from './components/Common'
 import { Desk } from './components/Desk'
 import { Supply } from './components/Supply'
@@ -8,7 +23,12 @@ import { Inspector } from './components/Inspector'
 import { IncidentView } from './components/IncidentView'
 import { Dialogs, Notice } from './components/Dialogs'
 import { installSound } from './model/audio'
+import { startSimulationLoop } from './app-ui/state/simulation'
+import { readShareFromLocation } from './app-ui/console/urlShare'
+import { initConsole } from './app-ui/console/storage'
+import { Onboarding } from './app-ui/panels/Onboarding'
 import './style.css'
+
 window.addEventListener('keydown', (e) => {
   const { dialog, presenting, incident } = get(),
     v = selected(),
@@ -38,15 +58,39 @@ window.addEventListener('keydown', (e) => {
   }
   if (v && ['Backspace', 'Delete'].includes(e.key))
     remove(get().selection.length > 1 ? get().selection : v.id)
-  if (v && e.key.startsWith('Arrow'))
-    update(v.id, (t) => {
-      t.x += key === 'arrowright' ? 5 : key === 'arrowleft' ? -5 : 0
-      t.y += key === 'arrowdown' ? 5 : key === 'arrowup' ? -5 : 0
-    })
+  if (v && e.key.startsWith('Arrow')) {
+    e.preventDefault()
+    const dx = key === 'arrowright' ? 5 : key === 'arrowleft' ? -5 : 0
+    const dy = key === 'arrowdown' ? 5 : key === 'arrowup' ? -5 : 0
+    nudgeSelection(dx, dy)
+  }
 })
 function App() {
-  const { drawer, dialog, presenting, incident } = useLab()
+  const { drawer, dialog, presenting, incident, theme, cobaltGlass } = useLab()
   const [webgl, report3D] = useState<boolean | null>(null)
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme === '默认' ? '' : theme
+    document.documentElement.dataset.cobalt = String(cobaltGlass)
+  }, [theme, cobaltGlass])
+  useEffect(() => {
+    const stop = startSimulationLoop()
+    void initConsole()
+    void hydrateWorkbenchFromIDB()
+    void readShareFromLocation().then((lab) => {
+      if (lab) {
+        replace(lab)
+        toast('已从分享链接导入实验')
+        try {
+          history.replaceState(null, '', location.pathname + location.search)
+        } catch {
+          /* file:// may disallow */
+        }
+      }
+    })
+    return () => {
+      stop?.()
+    }
+  }, [])
   return (
     <>
       <div className="benchShell" inert={!!incident || webgl !== true}>
@@ -56,6 +100,7 @@ function App() {
           {!presenting && <Supply />}
           {drawer === 'right' && <Inspector />}
         </main>
+        {!presenting && <Onboarding />}
         {drawer && <div className="cover dim drawerCover" onClick={() => set({ drawer: '' })} />}
         <Dialogs />
         {!dialog && <Notice />}

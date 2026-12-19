@@ -53,6 +53,8 @@ export interface SpeciesSpec {
   /** Functional group tags for organic search. */
   functionalGroups?: string[]
   elementFormula?: string
+  /** Formal charge of the species (for plugin charge-conservation checks). */
+  charge?: number
 }
 
 export interface LiquidPhaseState {
@@ -308,6 +310,12 @@ export type Command =
   | { type: 'drain-phase'; vesselId: number; phase: 'organic' | 'aqueous'; toId?: number; volumeMl?: number }
   | { type: 'add-indicator'; vesselId: number; indicator: string; mmol?: number }
   | { type: 'set-sensor'; vesselId: number; kind: string; active: boolean }
+  | { type: 'fill-to-mark'; vesselId: number }
+  | { type: 'grind'; vesselId: number; strokes?: number }
+  | { type: 'prepare-filter'; vesselId: number }
+  | { type: 'flame-test'; vesselId: number }
+  | { type: 'splint-test'; vesselId: number }
+  | { type: 'ignite'; vesselId: number }
   | { type: 'reset' }
 
 export interface StepOutput {

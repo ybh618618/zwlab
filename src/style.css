@@ -1808,6 +1808,23 @@ label {
     gap: 17px;
   }
 }
+@media (max-width: 1550px) {
+  header {
+    gap: 18px;
+    padding: 0 18px;
+  }
+  nav {
+    gap: 15px;
+  }
+  nav button {
+    font-size: 13.5px;
+    gap: 5px;
+    padding: 0 1px;
+  }
+  .headlinks {
+    gap: 8px;
+  }
+}
 @media (max-width: 1190px) {
   header {
     gap: 20px;
@@ -4610,4 +4627,909 @@ main.presentation {
 .exposureStatus [role='timer'] {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+/* ===== App-UI 2.0 additions ===== */
+.timeControls {
+  position: absolute;
+  /* Keep the time bar in the header gap, never over the working area where lamps/hoses sit. */
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 4px 18px rgba(46, 83, 130, 0.14);
+  backdrop-filter: blur(10px);
+  font-size: 12px;
+  color: #425a78;
+  max-width: calc(100% - 440px);
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+.timeControls button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  font-size: 11.5px;
+}
+.timeControls button.active,
+.timeControls button[aria-pressed='true'] {
+  background: var(--tint, #e9f0ff);
+  color: var(--blue, #2b6ee8);
+  font-weight: 600;
+}
+.timeControls .tc-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.timeControls .tc-divider {
+  width: 1px;
+  height: 18px;
+  background: #d5e2f1;
+}
+
+.onboarding {
+  position: fixed;
+  top: 72px;
+  left: 12px;
+  width: 224px;
+  z-index: 45;
+  pointer-events: none;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 8px 26px rgba(32, 67, 112, 0.18);
+  border: 1px solid #dbe8f7;
+  font-size: 12px;
+  color: #36506f;
+}
+.onboardingHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  color: #6a82a0;
+}
+.onboarding strong {
+  display: block;
+  margin: 4px 0;
+  font-size: 13px;
+  color: #1f3c5e;
+}
+.onboarding p {
+  margin: 0 0 8px;
+  line-height: 1.55;
+}
+.onboardingActions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.onboardingActions .linkish {
+  color: #7a90ab;
+  font-size: 12px;
+}
+.onboarding button {
+  pointer-events: auto;
+}
+@media (max-width: 700px) {
+  .onboarding {
+    display: none;
+  }
+  .timeControls {
+    top: 6px;
+    max-width: calc(100% - 16px);
+    font-size: 10.5px;
+  }
+}
+
+.filterRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.filterRow button {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: #f1f6fc;
+  color: #57708e;
+  border: 1px solid #e0ebf7;
+}
+.filterRow button.active {
+  background: var(--tint, #e9f0ff);
+  color: var(--blue, #2b6ee8);
+  border-color: #bcd3f5;
+  font-weight: 600;
+}
+.alphaWheel {
+  display: flex;
+  gap: 1px;
+  margin-top: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+  outline: none;
+}
+.alphaWheel button {
+  min-width: 18px;
+  height: 20px;
+  padding: 0 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #7a90ab;
+  border-radius: 5px;
+  flex: none;
+}
+.alphaWheel button.active {
+  background: var(--blue, #2b6ee8);
+  color: #fff;
+}
+.chemInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.chemBadges {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.chemBadges em {
+  font-style: normal;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #eef5fd;
+  color: #5c7ba1;
+}
+.chemRow[data-amber] .sample {
+  filter: sepia(0.35) saturate(1.3);
+}
+.chemRow[data-tool]::after {
+  content: attr(data-tool);
+  position: absolute;
+  right: 26px;
+  bottom: 6px;
+  font-size: 9px;
+  color: #6f8aaa;
+  opacity: 0.85;
+}
+
+.gaugeBar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  margin: 8px 0;
+  padding: 7px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #f5faff, #eef5fd);
+  border: 1px solid #dbe8f7;
+}
+.gaugeBar > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 10px;
+  color: #6b83a0;
+  min-width: 0;
+}
+.gaugeBar svg {
+  color: #4f8bd8;
+}
+.gaugeBar strong {
+  font-size: 14px;
+  color: #213e61;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gaugeBar small {
+  font-size: 9.5px;
+}
+.contents.phased {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.phaseGroup h5 {
+  margin: 0 0 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #7b93b0;
+  text-transform: uppercase;
+}
+.phaseGroup[data-phase='solid'] h5 {
+  color: #9a7b4c;
+}
+.phaseGroup[data-phase='gas'] h5 {
+  color: #4b93a8;
+}
+.phaseGroup[data-phase='indicator'] h5 {
+  color: #8a61c2;
+}
+.editableValue {
+  cursor: pointer;
+  border-bottom: 1px dashed #a9c3df;
+}
+.editHint {
+  margin-left: 4px;
+  color: #8aa2be;
+  font-size: 10px;
+}
+.concEditor {
+  width: 72px;
+  padding: 2px 5px;
+  font-size: 12px;
+  border: 1px solid #9fc0e8;
+  border-radius: 6px;
+}
+.loupe {
+  margin-top: 8px;
+  border: 1px solid #dbe8f7;
+  border-radius: 10px;
+  padding: 6px 8px;
+  background: #f8fbff;
+}
+.loupe summary,
+.objectSettings summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #405a79;
+  font-size: 12px;
+}
+.loupeBody {
+  margin-top: 8px;
+}
+.loupeViews {
+  display: flex;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.loupeViews button {
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  background: #eef5fd;
+  color: #56708e;
+}
+.loupeViews button.active {
+  background: var(--blue, #2b6ee8);
+  color: #fff;
+}
+.loupeSvg {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 10px;
+}
+.loupeReadout {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #4a6482;
+}
+.loupeReadout strong {
+  color: #1e3c5e;
+}
+.stopcockControl {
+  margin-top: 8px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: #f7fbff;
+  border: 1px solid #dbe8f7;
+}
+.stopcockTarget {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 6px;
+  font-size: 12px;
+}
+.stopcockStates button.active {
+  background: var(--tint, #e9f0ff);
+  color: var(--blue, #2b6ee8);
+  font-weight: 600;
+}
+.scoopBubble {
+  margin: 6px 0;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: #fff7e6;
+  border: 1px solid #f1ddb3;
+  color: #87652c;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 60vh;
+}
+.consoleTop {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.console-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid #d5e3f4;
+  background: #f8fbff;
+}
+.console-search input {
+  border: none;
+  outline: none;
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.consoleTop button,
+.consoleTabs button,
+.consoleCardActions button,
+.folderBar button,
+.consoleCardActions select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  background: #eef5fd;
+  color: #3f5d7e;
+  border: 1px solid #dce9f7;
+}
+.consoleTop .primary,
+.consoleCardActions .primary {
+  background: var(--blue, #2b6ee8);
+  color: #fff;
+  border-color: transparent;
+}
+.consoleTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  border-bottom: 1px solid #e1ecf8;
+  padding-bottom: 6px;
+}
+.consoleTabs button.active {
+  background: var(--tint, #e9f0ff);
+  color: var(--blue, #2b6ee8);
+  font-weight: 600;
+}
+.consoleMessage {
+  margin: 0;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #eef8f1;
+  color: #2d6a4a;
+  font-size: 12px;
+}
+.shareBox {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.shareBox input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid #cfe0f3;
+  border-radius: 7px;
+  font-size: 11.5px;
+  color: #45607f;
+  background: #f8fbff;
+}
+.folderBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+.folderBar label {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.folderBar input,
+.folderBar select {
+  padding: 4px 7px;
+  border: 1px solid #d5e3f4;
+  border-radius: 7px;
+  font-size: 12px;
+  background: #fff;
+}
+.consoleGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+.consoleCard {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #dbe8f7;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow: 0 3px 12px rgba(40, 78, 126, 0.06);
+}
+.consoleCard > img {
+  width: 100%;
+  height: 130px;
+  object-fit: cover;
+  background: #eef6ff;
+  display: block;
+}
+.consoleCardBody {
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.consoleCardBody strong {
+  font-size: 13px;
+  color: #213f63;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.consoleCardBody small {
+  font-size: 10.5px;
+  color: #7d95b1;
+}
+.consoleCardActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.consoleCardActions .danger {
+  color: #c04444;
+  background: #fff1f1;
+  border-color: #f6d5d5;
+}
+.consoleCheck {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: #6b83a0;
+}
+.corruptList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.corruptItem {
+  border: 1px solid #f0d7c8;
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: #fffaf6;
+  font-size: 12px;
+}
+.corruptItem pre {
+  max-height: 80px;
+  overflow: auto;
+  background: #f4ece6;
+  padding: 5px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.curriculumBar {
+  margin-bottom: 10px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #f6faff;
+  border: 1px solid #dce9f7;
+}
+.curriculumRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  font-size: 12px;
+}
+.curriculumRow button {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: #eef5fd;
+  color: #5a7696;
+}
+.curriculumRow button.active {
+  background: var(--blue, #2b6ee8);
+  color: #fff;
+}
+.curriculumRow .sep {
+  width: 1px;
+  height: 16px;
+  background: #d5e3f4;
+  margin: 0 4px;
+}
+.curriculumList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  max-height: 96px;
+  overflow: auto;
+}
+.curriculumItem {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 3px 7px;
+  border-radius: 7px;
+  font-size: 11px;
+  background: #fff;
+  border: 1px solid #dbe8f7;
+  color: #3f5d7e;
+}
+.curriculumItem span {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #e9f2fd;
+  color: #4d79b3;
+}
+.curriculumItem em {
+  font-style: normal;
+  font-size: 9px;
+  color: #c0762d;
+}
+.assessment {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+.assessmentHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.assessmentHead strong {
+  font-size: 15px;
+  color: #213f63;
+}
+.assessmentHead span {
+  font-size: 12px;
+  color: #718aa8;
+}
+.assessmentScore {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #f1f8ff;
+  border: 1px solid #d9e8f9;
+  font-weight: 600;
+}
+.assessmentScore b {
+  color: var(--blue, #2b6ee8);
+  font-size: 16px;
+}
+.assessmentSteps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.assessmentSteps li {
+  display: flex;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #f9fbfe;
+  border: 1px solid #e5eef9;
+}
+.assessmentSteps li > span {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #e6eef9;
+  color: #5f7c9e;
+  font-size: 11px;
+  flex: none;
+}
+.assessmentSteps li.done > span {
+  background: #dcf5e6;
+  color: #1f8a53;
+}
+.assessmentSteps li div {
+  display: flex;
+  flex-direction: column;
+}
+.assessmentSteps small {
+  color: #8198b2;
+  font-size: 11px;
+}
+.assessmentSafety {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #fff9ef;
+  border: 1px solid #f1e1c4;
+}
+.assessmentSafety ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  color: #8b6a35;
+}
+
+.sensorPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sensorBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.sensorBar button {
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  background: #eef5fd;
+  color: #3f5d7e;
+}
+.sensorBar button.primary {
+  background: var(--blue, #2b6ee8);
+  color: #fff;
+}
+.sensorChannels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.sensorChannels label {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  font-weight: 600;
+}
+.sensorPlot {
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+}
+.sensorLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.microView {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 50vh;
+}
+.microTabs {
+  display: flex;
+  gap: 5px;
+}
+.microTabs button {
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: #eef5fd;
+  color: #476585;
+}
+.microTabs button.active {
+  background: var(--blue, #2b6ee8);
+  color: #fff;
+}
+.microSummary {
+  font-size: 12.5px;
+  color: #4e6886;
+}
+.microStage {
+  position: relative;
+  height: 320px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 30%, #ffffff, #e5f1fd 70%);
+  border: 1px solid #cfe1f4;
+}
+.microLiquid {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: linear-gradient(180deg, rgba(126, 190, 249, 0.28), rgba(74, 148, 232, 0.42));
+  transition: height 0.4s ease;
+}
+.particle {
+  position: absolute;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 3px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  color: #17324f;
+  box-shadow: 0 2px 6px rgba(28, 65, 108, 0.2);
+  animation: particleFloat 3s ease-in-out infinite alternate;
+  z-index: 2;
+  white-space: nowrap;
+}
+.particle.s {
+  border-radius: 5px;
+  height: 20px;
+}
+.particle.g {
+  opacity: 0.85;
+  animation-name: particleRise;
+}
+@keyframes particleFloat {
+  from { transform: translate(0, 0); }
+  to { transform: translate(-6px, -8px); }
+}
+@keyframes particleRise {
+  from { transform: translateY(0); opacity: 0.55; }
+  to { transform: translateY(-14px); opacity: 0.95; }
+}
+.microLegend {
+  display: flex;
+  gap: 12px;
+  font-size: 11.5px;
+  color: #6b83a0;
+}
+.microPicker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: center;
+  margin-top: 6px;
+}
+.crystalStage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.crystalCard {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid #dbe8f7;
+  border-radius: 12px;
+  background: #f9fcff;
+}
+.crystalCard div {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+}
+
+.pluginsPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 12.5px;
+}
+.pluginList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pluginList li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid #dbe8f7;
+  border-radius: 10px;
+  background: #f9fcff;
+}
+.pluginList li > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pluginList small {
+  color: #7d95b1;
+  font-size: 11px;
+}
+.pluginList p {
+  margin: 2px 0 0;
+  color: #5b7694;
+  font-size: 11.5px;
+}
+.pluginActions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.pluginActions label {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  font-size: 11.5px;
+}
+
+/* Theme variants */
+html[data-theme='白色'] .desk,
+html[data-theme='白色'] .benchShell {
+  background-color: #fff;
+}
+html[data-theme='灰色'] .benchShell {
+  filter: saturate(0.9);
+  background: #eef1f5;
+}
+html[data-theme='深色'] .benchShell {
+  background: #1b2430;
+  color: #dbe7f6;
+}
+html[data-theme='深色'] header,
+html[data-theme='深色'] .supply,
+html[data-theme='深色'] .inspector,
+html[data-theme='深色'] dialog > div {
+  background: #222e3d;
+  color: #dbe7f6;
+  border-color: #33455b;
+}
+html[data-theme='深色'] header button,
+html[data-theme='深色'] .supply button,
+html[data-theme='深色'] .inspector button {
+  color: #c4d5e8;
+}
+html[data-theme='深色'] .desk {
+  background-color: #1c2734;
+}
+
+/* Cobalt glass filter for flame tests */
+html[data-cobalt='true'] .desk [data-animation='strip'],
+html[data-cobalt='true'] .desk .flame,
+html[data-cobalt='true'] .desk [class*='flame'] {
+  filter: hue-rotate(205deg) saturate(1.35) brightness(0.92);
 }

@@ -12,10 +12,12 @@
     "test:browser": "node tests/browser.mjs",
     "test:audio": "node tests/audio-browser.mjs",
     "format": "prettier --write src tests scripts index.html package.json tsconfig.json vite.config.ts",
-    "verify": "npm test && npm run build && npm run test:audio && npm run test:browser",
+    "verify": "npm test && npm run build && node scripts/verify-parallel.mjs",
     "catalog": "node --experimental-strip-types scripts/catalog.mjs",
     "package:offline": "npm run build && sh scripts/package-offline.sh",
-    "postbuild": "node scripts/notices.mjs"
+    "postbuild": "node scripts/notices.mjs",
+    "test:fast": "vitest run",
+    "verify:fast": "npm run check && npm test"
   },
   "dependencies": {
     "clsx": "^2.1.1",

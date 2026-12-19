@@ -1,13 +1,35 @@
 import * as T from 'three'
 import { chemicals } from '../chemistry'
-import { fluid, gases, solidPiece, solids, type Vessel } from '../engine'
+import { fluid, gases, liquids, pH, solidPiece, solids, type Vessel } from '../engine'
 import { heldPoint } from '../gasContact'
 import { suspension } from '../phenomena'
 import { buildModel, type Part, type ToolGeometry } from './models'
 import { innerRadius, lathe, vesselProfile } from './vessels'
-
 import type { ModelPose } from './bench'
 import { devices } from '../apparatus'
+import { SOLUTE_OPTICAL, computeLiquidOptical, type OpticalComponent } from '../../renderer-3d/optical'
+import {
+  buildVolumeMarkGeometry,
+  createLiquidGeometry,
+  createLiquidMaterial,
+  createLiquidSurface,
+  solveHorizontalSurface,
+  updateLiquidMaterial,
+  updateLiquidSurface,
+  volumeMarks,
+  volumeTableFor,
+  type LiquidLayerInput,
+  type Vec3,
+} from '../../renderer-3d/vesselMesh'
+import {
+  createSolidGeometryTemplates,
+  createSolidRenderer,
+  type SolidInput,
+  type SolidMorphology,
+  type SolidRendererHandle,
+} from '../../renderer-3d/solidRenderer'
+import { gasOpacity, mixGasColor } from '../../renderer-3d/gasRenderer'
+
 const itemSize = (v: Vessel) => devices[v.key].height
 const itemWidth = (v: Vessel) => devices[v.key].width
 
@@ -36,6 +58,72 @@ export function lights(scene: T.Scene) {
   fill.position.set(600, 250, -360)
   scene.add(daylight, fill, new T.HemisphereLight(0xf7fbff, 0x718293, 1.25))
 }
+
+type PoseExtras = ModelPose & {
+  layers?: LiquidLayerInput[]
+  solids?: SolidInput[]
+  settlingProgress?: number
+  turbidity?: number
+}
+const FLOCCULENT = new Set(['Cu(OH)2', 'Fe(OH)3', 'Al(OH)3', 'AgCl', 'Mg(OH)2', 'CuCO3'])
+const STRIP_SOLIDS = new Set(['Mg', 'Al'])
+
+function legacySolidInputs(item: Vessel, pose: PoseExtras): SolidInput[] {
+  if (pose.solids) return pose.solids.filter((solid) => solid.mmol > 0)
+  const cloud = suspension(item)
+  return solids(item).map((speciesId) => {
+    const piece = solidPiece(speciesId)
+    const morphology: SolidMorphology = piece
+      ? STRIP_SOLIDS.has(speciesId)
+        ? 'strip'
+        : 'block'
+      : FLOCCULENT.has(speciesId) || (cloud && chemicals[speciesId]?.color === cloud.color)
+        ? 'floc'
+        : 'powder'
+    return {
+      speciesId,
+      mmol: item.mix[speciesId],
+      morphology,
+      color: chemicals[speciesId]?.color || undefined,
+      settlingProgress: pose.settlingProgress,
+    }
+  })
+}
+
+function legacyLiquidLayers(item: Vessel, pose: PoseExtras): LiquidLayerInput[] {
+  if (pose.layers) return pose.layers.filter((layer) => layer.volumeMl > 1e-5)
+  const volume = pose.volume ?? item.vol
+  if (!(volume > 0.01)) return []
+  const components: OpticalComponent[] = []
+  for (const species of liquids(item)) {
+    const spec = chemicals[species]
+    if (!spec?.color) continue
+    const props = SOLUTE_OPTICAL[species] ?? SOLUTE_OPTICAL[species.split(':')[0]]
+    const concentrationM = item.vol > 0 ? (item.mix[species] ?? 0) / item.vol : 0.1
+    components.push(
+      props
+        ? { color: props.color, concentrationM, molarAbsorptivity: props.molarAbsorptivity }
+        : { color: spec.color, concentrationM },
+    )
+  }
+  const ph = pH(item)
+  const cloud = suspension(item)
+  const optical = computeLiquidOptical({
+    components,
+    indicator: item.indicator && ph !== null ? { kind: item.indicator, ph } : undefined,
+    turbidity: pose.turbidity ?? (cloud ? Math.min(1, cloud.opacity) : 0),
+    settlingProgress: pose.settlingProgress ?? 0,
+    scatterColor: cloud?.color,
+    baseOpacity: 0.16,
+  })
+  let color = pose.color || optical.color
+  if (!pose.color && !components.length && !item.indicator && !cloud) {
+    const legacy = fluid(item)
+    if (legacy) color = legacy
+  }
+  return [{ volumeMl: Math.min(volume, item.cap || volume), color, opacity: pose.color ? Math.max(0.28, optical.opacity) : optical.opacity, kind: 'aq' }]
+}
+
 export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?: T.Material) {
   const glass = (amber: boolean) =>
     new T.MeshPhysicalMaterial({
@@ -114,7 +202,45 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
     metalness: 0.18,
     sheen: 0.45,
   })
-  const emptyGeometry = new T.BufferGeometry()
+  const liquidGeometries = new Map<string, T.BufferGeometry>()
+  const gasGeometries = new Map<string, T.BufferGeometry>()
+  const markGeometries = new Map<string, T.BufferGeometry>()
+  const markMaterial = new T.LineBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+  })
+  const solidTemplates = createSolidGeometryTemplates()
+
+  const liquidGeometryFor = (key: string, profile: NonNullable<ReturnType<typeof vesselProfile>>) => {
+    let geometry = liquidGeometries.get(key)
+    if (!geometry) {
+      geometry = createLiquidGeometry(profile, 24)
+      liquidGeometries.set(key, geometry)
+    }
+    return geometry
+  }
+  const gasGeometryFor = (key: string, profile: NonNullable<ReturnType<typeof vesselProfile>>) => {
+    let geometry = gasGeometries.get(key)
+    if (!geometry) {
+      geometry = createLiquidGeometry(profile, 20)
+      gasGeometries.set(key, geometry)
+    }
+    return geometry
+  }
+  const marksGeometryFor = (key: string, cap: number, profile: NonNullable<ReturnType<typeof vesselProfile>>) => {
+    const marks = volumeMarks(key, cap)
+    if (!marks.length) return undefined
+    const id = key + ':' + Math.round(cap)
+    let geometry = markGeometries.get(id)
+    if (!geometry) {
+      geometry = buildVolumeMarkGeometry(profile, marks)
+      markGeometries.set(id, geometry)
+    }
+    return geometry
+  }
+
   const addUnit = (v: Vessel, preview = false) => {
     const root = new T.Group(),
       turn = new T.Group(),
@@ -135,31 +261,47 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
       bodyParts.push([part, surface])
     }
     const profile = vesselProfile(v.key)
-    const liquidMat = new T.MeshPhysicalMaterial({
-      color: 0x89c6e9,
-      roughness: 0.15,
-      metalness: 0.05,
-      clearcoat: 0.56,
-      transparent: false,
-    })
-    const liquid = mesh(emptyGeometry, liquidMat)
-    let liquidKey = -1
-    liquid.visible = false
-    liquid.position.x = profile?.x ?? 0
-    liquid.renderOrder = 0
-    if (profile) body.add(liquid)
-    const pelletMat = new T.MeshStandardMaterial({ color: 0xf7f3e3, roughness: 0.81 })
-    const pellets = new T.InstancedMesh(grainGeometry, pelletMat, 23)
-    pellets.count = 0
-    pellets.frustumCulled = false
-    if (profile || ['spoon', 'combust', 'paper', 'tweezers', 'tongs'].includes(v.key)) body.add(pellets)
-    let pelletKey = ''
+    const cap = v.cap || 100
+    // Normal transparent liquid shader layers; geometry is static and clipped in world space.
+    const liquidGeometry = profile ? liquidGeometryFor(v.key, profile) : undefined
+    const liquidMeshes: T.Mesh[] = []
+    const liquidMaterials: T.ShaderMaterial[] = []
+    if (profile && liquidGeometry) {
+      for (let i = 0; i < 2; i++) {
+        if (i === 0) {
+          const material = createLiquidMaterial()
+          const surface = mesh(liquidGeometry, material)
+          surface.position.x = profile.x ?? 0
+          surface.visible = false
+          surface.frustumCulled = false
+          surface.renderOrder = 3
+          body.add(surface)
+          liquidMeshes.push(surface)
+          liquidMaterials.push(material)
+        }
+      }
+    }
+    const liquidSurface = profile ? createLiquidSurface() : undefined
+    if (liquidSurface) root.add(liquidSurface.mesh)
+    let gasMesh: T.Mesh | undefined
+    let gasMaterial: T.MeshBasicMaterial | undefined
+    let markMesh: T.LineSegments | undefined
+    if (profile) {
+      const markGeometry = marksGeometryFor(v.key, cap, profile)
+      if (markGeometry) {
+        markMesh = new T.LineSegments(markGeometry, markMaterial)
+        markMesh.position.x = profile.x ?? 0
+        markMesh.renderOrder = 4
+        body.add(markMesh)
+      }
+    }
+    let solidRenderer: SolidRendererHandle | undefined
     const gasTint = v.stock ? chemicals[v.stock]?.color : undefined
-    const skin = v.key === 'gasBag' && gasTint ? gasSkin.clone() : gasSkin
-    if (gasTint && skin !== gasSkin) skin.color.set(gasTint)
+    const skin = v.key === 'gasBag' ? gasSkin.clone() : gasSkin
+    if (v.key === 'gasBag' && gasTint) skin.color.set(gasTint)
     const bag = mesh(sphere, skin),
       bulb = mesh(sphere, materials.get('red')!),
-      cap = mesh(flatCap, materials.get('rubber')!),
+      capMesh = mesh(flatCap, materials.get('rubber')!),
       stopper = mesh(flatCap, materials.get('ceramic')!)
     const folded = mesh(cupPaper, materials.get('paper')!)
     const piston = new T.Group()
@@ -173,31 +315,84 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
     }
     if (v.key === 'gasBag') body.add(bag)
     if (v.key === 'dropper' || v.key === 'dripBottle') body.add(bulb)
-    if (v.key === 'lamp' || v.key === 'burner') body.add(cap)
+    if (v.key === 'lamp' || v.key === 'burner') body.add(capMesh)
     if (v.key === 'paper') body.add(folded)
     if (profile) body.add(stopper)
-    const tintedGas =
-      preview && profile && gasTint && gases(v).length
-        ? mesh(
-            lathe(
-              profile.inner.map(([r, y]): [number, number] => [r * 0.93, y]),
-              20,
-            ),
-            new T.MeshBasicMaterial({
-              color: gasTint,
-              transparent: true,
-              opacity: 0.42,
-              depthWrite: false,
-              side: T.DoubleSide,
-            }),
-          )
-        : undefined
-    if (tintedGas) {
-      tintedGas.position.x = profile!.x
-      body.add(tintedGas)
-    }
-    const obj = new T.Object3D()
     let oldMode: boolean | undefined
+    let liquidState: LiquidLayerInput[] = []
+    const initialTint = gasTint
+
+    const refreshLiquid = () => {
+      if (!profile || !liquidSurface) return
+      if (!liquidState.length) {
+        for (const liquid of liquidMeshes) liquid.visible = false
+        liquidSurface.mesh.visible = false
+        return
+      }
+      root.updateMatrixWorld(true)
+      const bodyWorldPos = new T.Vector3()
+      body.getWorldPosition(bodyWorldPos)
+      const inverse = new T.Quaternion()
+      body.getWorldQuaternion(inverse).invert()
+      const normal = new T.Vector3(0, 1, 0).applyQuaternion(inverse)
+      const normalLocal: Vec3 = [normal.x, normal.y, normal.z]
+      const scaleY = root.scale.y
+      const table = volumeTableFor(v.key, 64)
+      let cumulative = 0
+      let lowerWorldY = -1e6
+      const now = typeof performance !== 'undefined' ? performance.now() / 1000 : 0
+      for (let i = 0; i < 2; i++) {
+        const layer = liquidState[i]
+        let liquid = liquidMeshes[i]
+        if (!layer) {
+          if (liquid) liquid.visible = false
+          continue
+        }
+        if (!liquid) {
+          const material = createLiquidMaterial()
+          liquid = mesh(liquidGeometry!, material)
+          liquid.position.x = profile.x ?? 0
+          liquid.frustumCulled = false
+          body.add(liquid)
+          liquidMeshes.push(liquid)
+          liquidMaterials.push(material)
+        }
+        cumulative += layer.volumeMl
+        const solution = solveHorizontalSurface(
+          profile,
+          cumulative,
+          cap,
+          { normalLocal },
+          { segments: 64, table },
+        )
+        const planeWorldY = bodyWorldPos.y + scaleY * solution.planeY
+        liquid.visible = true
+        liquid.renderOrder = 3 + i
+        updateLiquidMaterial(liquidMaterials[i], {
+          color: layer.color,
+          opacity: layer.opacity ?? 0.35,
+          planeWorldY,
+          lowerWorldY: i === 0 ? -1e6 : lowerWorldY,
+          meniscus: solution.surfaceRadius * 0.12,
+          time: now,
+        })
+        lowerWorldY = planeWorldY
+        if (i === liquidState.length - 1) {
+          const centerWorld = body.localToWorld(new T.Vector3(profile.x ?? 0, solution.axisHeight, 0))
+          const offset = root.worldToLocal(centerWorld.clone())
+          const squish = 1 / Math.max(0.65, solution.normalLocal[1])
+          updateLiquidSurface(liquidSurface, {
+            center: offset,
+            radius: solution.surfaceRadius * squish,
+            color: layer.color,
+            opacity: layer.opacity ?? 0.35,
+            time: now,
+          })
+        }
+      }
+      for (let i = liquidState.length; i < liquidMeshes.length; i++) liquidMeshes[i].visible = false
+    }
+
     return {
       key: v.key,
       root,
@@ -216,17 +411,18 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
           (pose.z ?? 0) + order * 0.16,
         )
         turn.rotation.z = -angle
+        refreshLiquid()
         return element.getAnimations().some((a) => a.playState === 'running')
       },
       show(pose: ModelPose, fast: boolean, order: number) {
         const { vessel: item, left, top, scale, angle } = pose
+        const extra = pose as PoseExtras
         root.visible = true
         root.scale.setScalar(scale)
         root.position.set(left, -top, (pose.z ?? 0) + order * 0.16)
         turn.position.y = itemSize(item) * 0.5
         turn.rotation.z = -T.MathUtils.degToRad(angle)
         body.position.y = -turn.position.y
-        // Rotate about the visual center so tool hit areas remain reliable.
         body.rotation.x = preview ? 0.3 : 0.17
         body.rotation.y = preview ? -0.33 : 0
         body.position.y += (1 - Math.cos(body.rotation.x)) * turn.position.y
@@ -242,30 +438,8 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
         }
         const volume = pose.volume ?? item.vol
         if (profile) {
-          const level = Math.round(T.MathUtils.clamp(volume / (item.cap || 1), 0, 1) * 120)
-          liquid.visible = level > 0
-          if (liquid.visible && level !== liquidKey) {
-            if (liquid.geometry !== emptyGeometry) liquid.geometry.dispose()
-            const y0 = profile.inner[0][1] + 0.45
-            const top = T.MathUtils.lerp(y0, profile.inner.at(-1)![1] - 3, level / 120)
-            const r = (y: number) => Math.max(0.22, innerRadius(profile, y) - 0.48)
-            liquid.geometry = lathe(
-              [
-                [0, y0],
-                [r(y0), y0],
-                ...profile.inner
-                  .filter(([, y]) => y > y0 && y < top)
-                  .map(([, y]): [number, number] => [r(y), y]),
-                [r(top), top],
-                [0, top],
-              ],
-              24,
-            )
-            liquidKey = level
-          }
-          const cloud = suspension(item),
-            color = pose.color || cloud?.color || fluid(item) || '#89c6e9'
-          liquidMat.color.set(color)
+          liquidState = legacyLiquidLayers(item, extra)
+          refreshLiquid()
           const [, rim] = profile.outer.at(-1)!
           const bottle = ['bottle', 'wide', 'amber'].includes(item.key)
           const jar = item.key === 'jar'
@@ -277,12 +451,81 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
             stopper.position.set(profile.x, rim + (jar ? 2 : bottle ? 5 : -1.5), 0)
           }
         }
+        // All solids render together via morphology-grouped InstancedMesh + setColorAt.
+        const solidInputs = legacySolidInputs(item, extra)
+        if (solidInputs.length || solidRenderer) {
+          if (!solidRenderer) {
+            solidRenderer = createSolidRenderer({ templates: solidTemplates })
+            body.add(solidRenderer.group)
+          }
+          const held = ['tweezers', 'tongs'].includes(item.key)
+          let radius = 16
+          if (held) {
+            const at = heldPoint(item)
+            solidRenderer.group.position.set(at.x - itemWidth(item) / 2, itemSize(item) - at.y, 6)
+            solidRenderer.group.rotation.set(0.45, 0.2, 0.72)
+            radius = 12
+          } else if (profile) {
+            const y0 = profile.inner[0][1] + 2
+            radius = Math.max(3, innerRadius(profile, y0) * 0.82)
+            solidRenderer.group.position.set(profile.x ?? 0, y0, 0)
+            solidRenderer.group.rotation.set(0, 0, 0)
+          } else {
+            const y0 = item.key === 'paper' ? 43 : itemSize(item) - 152
+            solidRenderer.group.position.set(0, y0, 0)
+            solidRenderer.group.rotation.set(0, 0, 0)
+            radius = 16
+          }
+          solidRenderer.update(solidInputs, 0.45, { radius })
+        }
+        // Coloured gas volume on the main bench (not just previews).
+        if (profile) {
+          const amounts = gases(item)
+            .map((id) => ({ id, mmol: item.mix[id] ?? 0 }))
+            .filter((entry) => entry.mmol > 0)
+          const mixed = mixGasColor(amounts)
+          if (mixed.color) {
+            if (!gasMesh) {
+              gasMaterial = new T.MeshBasicMaterial({
+                color: mixed.color,
+                transparent: true,
+                opacity: 0.3,
+                depthWrite: false,
+                side: T.DoubleSide,
+              })
+              gasMesh = mesh(gasGeometryFor(item.key, profile), gasMaterial)
+              gasMesh.position.x = profile.x ?? 0
+              gasMesh.frustumCulled = false
+              gasMesh.renderOrder = 2
+              body.add(gasMesh)
+            }
+            const headspace = Math.max(10, (item.cap || 100) - volume)
+            const opacity = gasOpacity(mixed.coloredMmol, headspace)
+            gasMaterial!.color.set(mixed.color)
+            gasMaterial!.opacity = opacity
+            gasMesh!.visible = opacity > 0.01
+          } else if (gasMesh) {
+            gasMesh.visible = false
+          }
+        }
         if (item.key === 'gasBag') {
           const contents = gases(item),
             total = contents.reduce((n, k) => n + item.mix[k], 0)
           const swell = 0.22 + (0.78 * total) / (total + 0.25)
           bag.position.y = 46
           bag.scale.set(61, 39 * swell, 18 * swell)
+          const amounts = contents.map((id) => ({ id, mmol: item.mix[id] ?? 0 }))
+          const mixed = mixGasColor(amounts)
+          const tint = mixed.color ?? initialTint
+          if (tint) skin.color.set(tint)
+          else skin.color.set(0x6faecb)
+          const nextOpacity = mixed.color ? Math.min(1, 0.72 + opacityFor(mixed.opacity)) : 1
+          const nextTransparent = !!mixed.color
+          if (skin.transparent !== nextTransparent) {
+            skin.transparent = nextTransparent
+            skin.needsUpdate = true
+          }
+          skin.opacity = nextOpacity
         }
         if (item.key === 'syringe') piston.position.y = 49 + 90 * T.MathUtils.clamp(volume / item.cap, 0, 1)
         if (item.key === 'dropper' || item.key === 'dripBottle') {
@@ -291,10 +534,10 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
           bulb.position.y = itemSize(item) - (item.key === 'dropper' ? 36 : 25)
         }
         if (item.key === 'lamp' || item.key === 'burner') {
-          cap.visible = !item.on
-          cap.position.y = itemSize(item) - 31
-          cap.scale.set(17, 49, 17)
-          cap.material = (fast ? fastGlass : materials).get('glass')!
+          capMesh.visible = !item.on
+          capMesh.position.y = itemSize(item) - 31
+          capMesh.scale.set(17, 49, 17)
+          capMesh.material = (fast ? fastGlass : materials).get('glass')!
         }
         if (item.key === 'paper') {
           folded.visible = !!(item.folded || item.holder)
@@ -303,62 +546,39 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
           })
           folded.position.y = 4
         }
-        const solid = solids(item)[0]
-        const key = solid ? `${solid}:${Math.round(item.mix[solid] * 10)}` : ''
-        if (key !== pelletKey) {
-          pelletKey = key
-          const held = ['tweezers', 'tongs'].includes(item.key)
-          pellets.count = solid ? (held ? 1 : Math.min(23, 5 + Math.ceil(item.mix[solid] * 4))) : 0
-          if (solid) pelletMat.color.set(chemicals[solid].color || '#edecdd')
-          const y0 = profile ? profile.inner[0][1] + 2 : item.key === 'paper' ? 43 : itemSize(item) - 152
-          const r = profile ? Math.max(3, innerRadius(profile, y0) * 0.8) : 16
-          for (let i = 0; i < pellets.count; i++) {
-            const rotation = i * 2.3999,
-              radius = r * Math.sqrt((i + 1) / (pellets.count + 1))
-            obj.position.set(
-              (profile?.x ?? 0) + Math.cos(rotation) * radius,
-              y0 + (i % 4) * 1.3,
-              Math.sin(rotation) * radius,
-            )
-            obj.rotation.set(i * 0.82, rotation, i * 0.31)
-            const piece = !!solid && solidPiece(solid)
-            const strip = solid === 'Mg' || solid === 'Al'
-            const size = Math.min(1, r / 12)
-            if (piece && strip) obj.scale.set(8 * size, 1.6 * size, 2.4 * size)
-            else if (piece) obj.scale.set(5.5 * size, 4.2 * size, 4.8 * size)
-            else obj.scale.set(1.6 + (i % 4), 1.3 + (i % 3), 1.4 + (i % 5))
-            if (held) {
-              const at = heldPoint(item)
-              obj.position.set(at.x - itemWidth(item) / 2, itemSize(item) - at.y, 6)
-              obj.rotation.set(0.45, 0.2, 0.72)
-              obj.scale.set(solid === 'Mg' || solid === 'Al' ? 11 : 7.5, 5, 5.8)
-            }
-            obj.updateMatrix()
-            pellets.setMatrixAt(i, obj.matrix)
-          }
-          pellets.instanceMatrix.needsUpdate = true
-        }
       },
       dispose() {
         scene.remove(root)
-        if (liquid.geometry !== emptyGeometry) liquid.geometry.dispose()
-        liquidMat.dispose()
-        pelletMat.dispose()
-        pellets.dispose()
+        for (const material of liquidMaterials) material.dispose()
+        liquidSurface?.dispose()
+        solidRenderer?.dispose()
+        gasMaterial?.dispose()
         if (skin !== gasSkin) skin.dispose()
-        tintedGas?.geometry.dispose()
-        tintedGas?.material.dispose()
       },
     }
   }
+  const opacityFor = (gasAlpha: number) => Math.min(0.28, gasAlpha * 0.5)
   return {
     addUnit,
     material: (part: Part) => materials.get(part)!,
     dispose() {
       for (const g of assetCache.values()) for (const m of g.values()) m.dispose()
       for (const material of [...materials.values(), ...fastGlass.values(), gasSkin]) material.dispose()
-      for (const geometry of [sphere, grainGeometry, flatCap, cupPaper, pistonG, knobG, stemG, emptyGeometry])
+      for (const geometry of [
+        sphere,
+        grainGeometry,
+        flatCap,
+        cupPaper,
+        pistonG,
+        knobG,
+        stemG,
+      ])
         geometry.dispose()
+      markMaterial.dispose()
+      for (const geometry of liquidGeometries.values()) geometry.dispose()
+      for (const geometry of gasGeometries.values()) geometry.dispose()
+      for (const geometry of markGeometries.values()) geometry.dispose()
+      solidTemplates.dispose()
     },
   }
 }

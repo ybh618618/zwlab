@@ -1,6 +1,14 @@
 import { chemicals, indicators } from './chemistry'
 import { hasBottleCap, insert, make, solidPiece, type Vessel } from './engine'
 import { liquid, stockConcentration } from './phenomena'
+import { isLightSensitive } from '../app-ui/search/lexicon'
+
+/** Explicit defaults for liquids whose practical concentration matters (mol/L). */
+export const stockMolarity: Record<string, number> = {
+  Br2: 0.1,
+  H2O2: 0.1,
+}
+export const reagentMolarity = (s: string) => stockMolarity[s] ?? stockConcentration(s)
 
 export const reagentContainer = (s: string) =>
   chemicals[s]?.phase === 'g'
@@ -9,7 +17,9 @@ export const reagentContainer = (s: string) =>
       ? 'wide'
       : indicators[s]
         ? 'dripBottle'
-        : 'bottle'
+        : isLightSensitive(s)
+          ? 'amber'
+          : 'bottle'
 export const stockContainer = (s: string, gasJar = false) =>
   gasJar && chemicals[s]?.phase === 'g' ? 'jar' : reagentContainer(s)
 
@@ -24,7 +34,7 @@ export function loadStock(v: Vessel, s: string) {
         ? 12
         : 25
       : 1
-  insert(v, s, amount, stockConcentration(s))
+  insert(v, s, amount, reagentMolarity(s))
 }
 
 // Same device and stock state as when taking an item off the shelf; no lab mutation.
