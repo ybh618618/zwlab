@@ -4,40 +4,62 @@ const masses = '1.008 4.003 6.94 9.012 10.81 12.011 14.007 15.999 18.998 20.18 2
 export const ATOMIC_MASS: Record<string, number> = Object.fromEntries(symbols.map((s, i) => [s, masses[i]]))
 export const ELEMENT_SYMBOLS = symbols
 
+const SUBSCRIPTS: Record<string, string> = {
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9',
+  'ₙ': '', '⁻': '', '⁺': '', '−': '',
+}
+
+function normalizeFormula(formula: string): string {
+  return formula.split(':')[0].replace(/[₀-₉ₙ⁻⁺−]/g, (ch) => SUBSCRIPTS[ch] ?? '')
+}
+
+/**
+ * Recursive formula parser. Supports hydrates (·), leading coefficients, nested ()
+ * and [] groups, and unicode subscripts used by display formulas (C₆H₁₀O₅ → C6H10O5).
+ */
 export function parseFormulaUnits(formula: string): Record<string, number> {
-  const clean = formula.split(':')[0]
-  const out: Record<string, number> = {}
-  const add = (src: string, mult: number) => {
-    for (const m of src.matchAll(/(?:([A-Z][a-z]?)|(([^)]+)))(\d*)/g)) {
-      const n = mult * Number(m[3] || 1)
-      if (m[1]) out[m[1]] = (out[m[1]] ?? 0) + n
-      else add(m[2], n)
+  const clean = normalizeFormula(formula)
+  const parseSeq = (s: string, from: number, stop?: string): [Record<string, number>, number] => {
+    const out: Record<string, number> = {}
+    let i = from
+    while (i < s.length) {
+      const ch = s[i]
+      if (ch === stop) return [out, i + 1]
+      if (ch === '(' || ch === '[') {
+        const [inner, next] = parseSeq(s, i + 1, ch === '(' ? ')' : ']')
+        i = next
+        let digits = ''
+        while (i < s.length && s[i] >= '0' && s[i] <= '9') digits += s[i++]
+        const mult = digits ? Number(digits) : 1
+        for (const [el, n] of Object.entries(inner)) out[el] = (out[el] ?? 0) + n * mult
+      } else if (ch >= 'A' && ch <= 'Z') {
+        let sym = ch
+        i++
+        if (i < s.length && s[i] >= 'a' && s[i] <= 'z') sym += s[i++]
+        let digits = ''
+        while (i < s.length && s[i] >= '0' && s[i] <= '9') digits += s[i++]
+        out[sym] = (out[sym] ?? 0) + (digits ? Number(digits) : 1)
+      } else {
+        i++
+      }
     }
+    return [out, i]
   }
-  for (const part of clean.split('·')) {
-    const lead = Number(part.match(/^(\d+)/)?.[1] ?? 1)
-    add(part.replace(/^\d+/, ''), lead)
+  const out: Record<string, number> = {}
+  for (const rawPart of clean.split('·')) {
+    const leadMatch = rawPart.match(/^(\d+)/)
+    const lead = leadMatch ? Number(leadMatch[1]) : 1
+    const body = leadMatch ? rawPart.slice(leadMatch[1].length) : rawPart
+    const [units] = parseSeq(body, 0)
+    for (const [el, n] of Object.entries(units)) out[el] = (out[el] ?? 0) + n * lead
   }
   return out
 }
 
 export function formulaMolarMass(formula: string): number {
+  const units = parseFormulaUnits(formula)
   let total = 0
-  const clean = formula.split(':')[0]
-  for (const part of clean.split('·')) {
-    const prefix = Number(part.match(/^(\d+)/)?.[1] ?? 1)
-    const body = part.replace(/^\d+/, '')
-    const visit = (s: string): number => {
-      let sum = 0
-      for (const m of s.matchAll(/(?:([A-Z][a-z]?)|(([^)]+)))(\d*)/g)) {
-        const n = Number(m[3] || 1)
-        if (m[1]) sum += (ATOMIC_MASS[m[1]] ?? 0) * n
-        else sum += visit(m[2]) * n
-      }
-      return sum
-    }
-    total += visit(body) * prefix
-  }
+  for (const [el, n] of Object.entries(units)) total += (ATOMIC_MASS[el] ?? 0) * n
   return total
 }
 

@@ -3,8 +3,8 @@
 知微化学是一个**中文化、真物理、纯前端、零登录、可离线**的虚拟化学实验台。2.0 版本按《架构与产品重构设计总览》及 Design Doc 01–05 完成了从“静态规则查表 + 伪 3D”到**混合化学仿真内核 + 多端口物理装置图 + 真物理 3D 渲染 + 开放课堂生态**的整体重构。
 
 - 无需账号、无付费墙、无服务端；可在线部署，也可直接打开离线单文件 `dist/index.html`。
-- 工作台需要支持 **WebGL 2** 的现代浏览器；不支持时会提示换用浏览器或开启硬件加速。
-- 实验台、快照、控制台存档与插件保存在当前浏览器；移动离线文件或换设备前可从控制台导出开放 JSON。
+- 工作台需要支持 **WebGL 2** 的现代浏览器；不支持时会提示换用浏览器或开启 2D 降级模式。
+- 实验台自动保存于 `zhiwei.v2.workbench`，归档/设置/插件同样使用 `zhiwei.v2.*` 键；移动离线文件或换设备前可从控制台导出 v2 WorldState JSON 或使用 `#v2=` 分享链接。
 
 ## 核心能力
 
@@ -28,14 +28,16 @@
 - 3D 晶体/分子视图（11 种结构、球棍/比例堆积、配位高亮、均摊法数原子动画、半透明透视）与容器微观离子视图。
 - 缩略图复用主渲染器单上下文，LRU 缓存、按需离屏渲染，支持 `webglcontextlost` 自愈。
 
-### 3. 全链路交互与课堂生态（`src/app-ui/`）
-- **直接操纵**：旋塞五档控流（关/半滴/慢滴/快滴/连续流）、角度连续倾倒、药匙克数气泡、端口拖拽连线、热源拖拽吸附、凹液面放大镜（含仰视偏小/俯视偏大演示）。
-- **工作台**：全局时间流速（暂停/0.25×/1×/4×/16×/跳至平衡）、实时仿真时钟、一键复位、高清截图、传感器多通道曲线仪。
-- **检索**：中文名/俗名/化学式/全拼/首字母/离子团/官能团/学段/动态「盐」分类；光敏试剂自动棕色瓶；有机分类。
-- **检查器**：按相态展示真实浓度/质量分数与质量、双击改浓度；低频外观标注默认折叠；上下文动作去重。
-- **课堂**：语义化验收、教材版本与学段目录、自由/考评模式、规范评分单、可跳过新手引导、设置（连接符/科学计数法/钴玻璃/彩蛋/主题/音效）。
-- **控制台**：IndexedDB 分层存储（精品实验/我的实验/文件夹/回收站 30 天）、逐条校验与坏档隔离导出、开放 `.nblab.json` 导入导出、零后端 `deflate-raw` + Base64URL URL 分享、结构化 Markdown/打印 HTML 报告、插件管理。
-- **声景**：`src/audio/` 将 SimEvent 映射到既有 WebAudio 程序化音效引擎；原有玻璃/金属/液体/持续声与静音设置保留。
+### 3. v2 交互台与课堂生态（`src/app-v2/`）
+
+- **单一状态源**：`core-sim` 的 `WorldState` 是唯一权威状态；所有操作经 `applyCommand` 命令层提交，`stepWorldWithEvents` 以 50ms 固定步长推进，撤销/重做保存 `WorldState` 快照。交互台不再读写 v1 `Lab` 存档，旧 `zhiwei.workbench.1` 不再被读取。
+- **命令全覆盖**：加器材/试剂、倾倒/移取/过滤/蒸馏、连接与断开端口、旋塞、加热、密封/开盖、称量/去皮、摇匀分液/逐相放液、指示剂、传感器、定容、研磨、润湿滤纸、焰色/木条/点燃、时间倍率/快进、通风橱等全部映射为 core-sim Command。
+- **台面交互**：`Bench3D` 真物理渲染 + DOM 命中层，支持选择/Shift 多选、拖拽移动、右键/Delete 删除、空白平移、滚轮缩放、双击属性、方向键微调；底部操作条、空台引导、WebGL 不可用时的 2D 降级模式。
+- **试剂与检查器**：直接读取 core-sim `APPARATUS_SPECS`（70 件）与 `ALL_SPECIES`（416 种，含 44 种有机/配套试剂），支持中文/拼音/化学式/离子/相态检索；检查器按水相/有机相/固相/气相展示 mmol 与浓度，pH/电导/电压/电流/压强来自 core-sim 传感器求解器。
+- **课堂生态**：v2 控制台（`zhiwei.v2.workbench` 自动保存 + `zhiwei.v2.archives` 50 条归档 / JSON 导入导出 / `#v2=` URL 分享）、6 个语义任务（调用 core-sim `evaluateTask`，不绑定 vessel.id）、插件包（`validatePack`/`installPack` 真实注册进 `SPECIES`/`RULES_V2`/`RULE_MAP`，安装后立即参与反应，重载自动恢复）、传感器曲线与 CSV/SVG 导出、Markdown/HTML 实验报告、设置（主题/动效/背景/爆炸时长/方程符号/科学计数法/钴玻璃/新手引导）。
+- **声景**：SimEvent → 既有 WebAudio 程序化音效引擎（`src/audio/director`），音效开关随设置持久化。
+
+> 旧 v1 交互台代码仍保留在 `src/app-ui/`、`src/model/`、`src/components/` 供旧单元测试引用，但不再被 `src/main.tsx` 挂载或打包；新应用入口只加载 `src/app-v2/`。
 
 ## 打开实验台
 
@@ -51,9 +53,9 @@ npm run package:offline # 构建并生成离线 ZIP（需要 zip）
 ## 自动检查与测试门禁
 
 ```sh
-npm test                # Vitest：守恒、分析化学、物理状态机、渲染、存储与 UI 回归
+npm test                # Vitest：core-sim 守恒/分析化学/物理状态机/渲染 + v2 运行时/台面/面板/生态/插件 + 旧 v1 回归
 npm run check           # TypeScript 类型检查
-npm run test:browser    # 对已构建离线 HTML 的 Playwright 回归（需先 build；优先硬件 Vulkan WebGL，无 GPU 时回退 SwiftShader）
+npm run test:browser    # 对已构建离线 HTML 的 v2 Playwright 回归（18 步；需先 build；优先硬件 Vulkan WebGL，无 GPU 时回退 SwiftShader）
 npm run test:audio      # 离线双声道音色/时序/峰值验收
 npm run verify          # 单元测试 + 构建 + 音频验收/浏览器回归（并行）
 npm run verify:fast     # 快速门禁：TypeScript 类型检查 + 单元测试（约 10 秒，不含浏览器/音频）
@@ -66,7 +68,8 @@ npm run verify:fast     # 快速门禁：TypeScript 类型检查 + 单元测试�
 2. **分析化学基准**：HCl/NaOH、HAc/NaOH、HCl/NH₃·H₂O、Na₂CO₃/HCl 滴定曲线误差 < 0.05 pH；H₂SO₄ 质量分数与密度表校准。
 3. **物理与状态机回归**：气密性水柱、倒吸炸裂、无石棉网裂损、倒放 CO₂ 漏气、I₂ 萃取、毒气暴露可逆、酸入水放热、无漏斗拒绝过滤、坏档隔离、深拷贝与方向键支架联动等。
 4. **渲染与资源治理**：体积积分/水平面/光学/粒子池/晶体均摊/Context Lost 状态机/资源 dispose 回归；缩略图单上下文与缓存上限。
-5. **架构边界**：`tests/architecture.test.ts` 校验 `core-sim` 零 React/DOM/Three/UI 依赖、renderer 不反向写业务状态、`store.ts`/`Desk.tsx` 为薄兼容入口、v2 schema/迁移存在。
+5. **架构边界**：`tests/architecture.test.ts` 校验 `core-sim` 零 React/DOM/Three/UI 依赖、renderer 不反向写业务状态；`tests/architecture-v2.test.ts` 校验 v2 台面不 import 旧 v1 运行时、状态源为 `WorldState`、只使用 `zhiwei.v2.*` 存储、插件注册进入线上物种/规则表。
+6. **v2 端到端**：`tests/browser-v2.mjs`（默认 `test:browser`）覆盖 416 试剂、AgCl 沉淀、倾倒、加热、撤销重做、保存重载、控制台/归档/分享、任务、插件安装卸载、传感器、报告、设置、手机抽屉与无 WebGL 降级；`tests/app-v2-*.test.ts` 覆盖运行时、台面、面板、生态与插件热注册。
 
 ## 目录结构
 
@@ -75,9 +78,10 @@ src/
 ├── core-sim/      纯 TS 仿真内核与数据（catalog / solvers / graph / compliance / sensors / tasks / plugins / schema / world）
 ├── renderer-3d/   Three.js 真物理渲染、GPU 粒子、晶体与微观视图、单上下文缩略图
 ├── audio/         SimEvent → WebAudio 声景导演
-├── app-ui/        state / gestures / bench / panels / console / search / domain
-├── model/         旧版兼容层（re-export core-sim 与 app-ui/state 薄入口）
-└── components/    旧版兼容 UI 与入口组件（Desk 等已薄化）
+├── app-v2/        v2 应用：state(WorldState store/命令/选择器/姿态/持久化/模拟) · bench · panels · ecosystem · App
+├── app-ui/        旧 v1 交互台（仅旧单元测试引用，不打包）
+├── model/         旧版兼容层与纯类型桥（re-export core-sim / app-ui/state）
+└── components/    旧版 v1 UI 组件（仅旧单元测试引用，不打包）
 ```
 
 更详细的重构映射见 [架构重构说明](docs/架构重构说明.md)，交互参考见 [NB 交互对照](docs/NB-交互对照.md)，通用规则维护见 [通用规则机制](docs/通用规则机制.md)。器材/试剂/反应清单见 `docs/*.csv`。

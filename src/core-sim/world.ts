@@ -1,5 +1,6 @@
 import type { Command, ComplianceRecord, SimEvent, StepOutput, StopcockState, VesselChemState, WorldState, WorldVessel } from './types'
 import { getApparatus, isHeatSourceKey, portTemplates } from './catalog/apparatus'
+import { getSpecies } from './catalog/species'
 import { chemicals as legacyChemicals, rules as legacyRules, type Rule as LegacyRule } from './catalog/legacyChemistry'
 import { molar as legacyMolar } from './catalog/elements'
 import {
@@ -58,8 +59,19 @@ const HYDRATE_RE = /·/
 
 export function classifySpecies(idInput: string): 'aq' | 'org' | 's' | 'g' | 'water' {
   const id = normalizeSpeciesId(idInput)
-  if (id === 'H2O' || id === 'H2O2') return 'water'
+  if (id === 'H2O') return 'water'
   if (id === 'boilingChips') return 's'
+  // The core-sim species catalogue is authoritative for phase (including plugin species);
+  // water-miscible pure liquids (ethanol, acetic acid, H2O2 solution) go to the aqueous phase,
+  // while non-miscible liquids and :CCl4 solutions form the organic phase.
+  const spec = getSpecies(id)
+  if (spec) {
+    if (spec.phase === 'g') return 'g'
+    if (spec.phase === 's') return 's'
+    if (spec.phase === 'org') return 'org'
+    if (spec.phase === 'aq') return 'aq'
+    if (spec.phase === 'l') return spec.waterMiscible ? 'aq' : 'org'
+  }
   const legacy = (legacyChemicals as Record<string, { phase?: string } | undefined>)[id]
   if (legacy?.phase) {
     const phase = legacy.phase

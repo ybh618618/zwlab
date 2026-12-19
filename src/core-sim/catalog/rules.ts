@@ -1,6 +1,7 @@
 import type { Phase, ReactionCategory, ReactionRuleV2 } from '../types'
 import { LEGACY_RULES } from './legacySnapshot'
 import { SPECIES, formatChemicalFormula } from './species'
+import { parseFormulaUnits } from './elements'
 import { FLAME_COLORS } from './ions'
 
 const ACID_IDS = new Set([
@@ -329,6 +330,23 @@ export function getRule(id: string): ReactionRuleV2 | undefined {
   return RULE_MAP.get(id) ?? RULE_MAP.get(RULE_ALIASES[id] ?? '')
 }
 
+/** Register rules contributed by an installed plugin pack; they participate in kinetics immediately. */
+export function registerInstalledRules(rules: readonly ReactionRuleV2[]): void {
+  for (const rule of rules) {
+    if (!rule?.id || RULE_MAP.has(rule.id)) continue
+    RULES_V2.push(rule)
+    RULE_MAP.set(rule.id, rule)
+  }
+}
+
+export function unregisterInstalledRules(ids: readonly string[]): void {
+  for (const id of ids) {
+    const index = RULES_V2.findIndex((r) => r.id === id)
+    if (index >= 0) RULES_V2.splice(index, 1)
+    RULE_MAP.delete(id)
+  }
+}
+
 export function rulesByMedium(medium: Phase | 'any'): ReactionRuleV2[] {
   return RULES_V2.filter((r) => r.medium === medium || r.medium === 'any' || medium === 'any')
 }
@@ -338,43 +356,7 @@ export function allRules(): ReactionRuleV2[] {
 }
 
 function countElements(formula: string): Record<string, number> {
-  const out: Record<string, number> = {}
-  const clean = formula.split(':')[0]
-  for (const part of clean.split('·')) {
-    const prefixMatch = part.match(/^(\d+)/)
-    const prefix = prefixMatch ? Number(prefixMatch[1]) : 1
-    const body = prefixMatch ? part.slice(prefixMatch[1].length) : part
-    const parse = (s: string, start: number): [Record<string, number>, number] => {
-      const acc: Record<string, number> = {}
-      let i = start
-      while (i < s.length) {
-        const ch = s[i]
-        if (ch === '(') {
-          const [inner, next] = parse(s, i + 1)
-          i = next
-          let digits = ''
-          while (i < s.length && s[i] >= '0' && s[i] <= '9') digits += s[i++]
-          const mult = digits ? Number(digits) : 1
-          for (const [el, n] of Object.entries(inner)) acc[el] = (acc[el] ?? 0) + n * mult
-        } else if (ch === ')') {
-          return [acc, i + 1]
-        } else if (ch >= 'A' && ch <= 'Z') {
-          let sym = ch
-          i++
-          if (i < s.length && s[i] >= 'a' && s[i] <= 'z') sym += s[i++]
-          let digits = ''
-          while (i < s.length && s[i] >= '0' && s[i] <= '9') digits += s[i++]
-          acc[sym] = (acc[sym] ?? 0) + (digits ? Number(digits) : 1)
-        } else {
-          i++
-        }
-      }
-      return [acc, i]
-    }
-    const [acc] = parse(body, 0)
-    for (const [el, n] of Object.entries(acc)) out[el] = (out[el] ?? 0) + n * prefix
-  }
-  return out
+  return parseFormulaUnits(formula)
 }
 
 export function countRuleSide(side: Record<string, number>): Record<string, number> {

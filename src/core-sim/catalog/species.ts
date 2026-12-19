@@ -775,6 +775,28 @@ export function getSpecies(id: string): CoreSpeciesSpec | undefined {
   return SPECIES[id]
 }
 
+/** Register species contributed by an installed plugin pack; they become visible to all lookups. */
+export function registerInstalledSpecies(specs: readonly CoreSpeciesSpec[]): void {
+  for (const raw of specs) {
+    if (!raw?.id || SPECIES[raw.id]) continue
+    const spec: CoreSpeciesSpec = {
+      ...raw,
+      pinyin: raw.pinyin || toPinyin(raw.name),
+      pinyinInitials: raw.pinyinInitials ?? toPinyinInitials(raw.name),
+    }
+    SPECIES[spec.id] = spec
+    ALL_SPECIES.push(spec)
+  }
+}
+
+export function unregisterInstalledSpecies(ids: readonly string[]): void {
+  for (const id of ids) {
+    delete SPECIES[id]
+    const index = ALL_SPECIES.findIndex((s) => s.id === id)
+    if (index >= 0) ALL_SPECIES.splice(index, 1)
+  }
+}
+
 export function allSpecies(): CoreSpeciesSpec[] {
   return ALL_SPECIES
 }

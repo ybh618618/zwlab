@@ -3,6 +3,8 @@ import { apparatusPackSchema } from '../schema/state'
 import type { ReactionRuleV2, SpeciesSpec } from '../types'
 import { parseFormulaUnits } from '../catalog/elements'
 import { chemicals as legacyChemicals } from '../catalog/legacyChemistry'
+import { registerInstalledSpecies, unregisterInstalledSpecies } from '../catalog/species'
+import { registerInstalledRules, unregisterInstalledRules } from '../catalog/rules'
 
 export type PluginPack = z.infer<typeof apparatusPackSchema>
 export interface PackValidationResult { ok: boolean; pack?: PluginPack; errors: string[] }
@@ -29,6 +31,8 @@ export function installedPacks(): PluginPack[] {
 }
 
 export function clearInstalledPacks(): void {
+  unregisterInstalledSpecies(Object.keys(installed.species))
+  unregisterInstalledRules(installed.rules.map((r) => r.id))
   installed.species = {}
   installed.rules = []
   installed.packs = []
@@ -162,17 +166,25 @@ export function installPack(raw: unknown): InstallResult {
   const pack = result.pack
   let addedSpecies = 0
   let addedRules = 0
+  const newSpecies: SpeciesSpec[] = []
   for (const species of pack.species) {
     if (!installed.species[species.id]) {
       installed.species[species.id] = species
+      newSpecies.push(species as unknown as SpeciesSpec)
       addedSpecies++
     }
   }
+  const newRules: ReactionRuleV2[] = []
   for (const rule of pack.rules) {
     if (installed.rules.some((existing) => existing.id === rule.id)) continue
-    installed.rules.push(rule as unknown as ReactionRuleV2)
+    const normalized = rule as unknown as ReactionRuleV2
+    installed.rules.push(normalized)
+    newRules.push(normalized)
     addedRules++
   }
+  // Make installed packs live in the same registries used by kinetics/equilibrium/graph.
+  registerInstalledSpecies(newSpecies)
+  registerInstalledRules(newRules)
   installed.packs.push(pack)
   return { ok: true, errors: [], installed: { packId: pack.packId, species: addedSpecies, rules: addedRules } }
 }
