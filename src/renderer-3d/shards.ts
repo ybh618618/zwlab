@@ -1,5 +1,7 @@
 import * as T from 'three'
-import { blastDuration } from '../incidents'
+
+/** Reference playback duration (ms) of the glass-shatter choreography. */
+export const blastDuration = 760
 
 export type ShatterPose = {
   x: number

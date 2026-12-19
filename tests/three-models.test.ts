@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
-import { devices } from '../src/model/apparatus'
-import { buildModel } from '../src/model/three/models'
-import { innerRadius, vesselProfile, wallGeometry } from '../src/model/three/vessels'
+import { devices } from '../src/core-sim'
+import { buildModel } from '../src/renderer-3d/models'
+import { innerRadius, vesselProfile, wallGeometry } from '../src/renderer-3d/vessels'
 
 it('每一种器材都有可绘制、坐标有限的三维网格', () => {
   for (const key of Object.keys(devices)) {

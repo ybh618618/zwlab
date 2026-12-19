@@ -1,7 +1,7 @@
 import type { SimEvent } from '../../core-sim'
 import { playSound } from '../../audio'
 import { cueForEvent } from '../../audio/director'
-import type { Cue } from '../../model/audio/mixer'
+import type { Cue } from '../../audio/mixer'
 
 /** Map simulation events to procedural audio cues via src/audio (legacy mixer reuse). */
 export function eventCues(events: readonly SimEvent[]): Cue[] {

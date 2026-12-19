@@ -1,4 +1,4 @@
-import { LabMixer, type Bed, type Cue } from '../src/model/audio/mixer'
+import { LabMixer, type Bed, type Cue } from '../src/audio/mixer'
 const rate = 32000
 async function render(cues: Cue[], beds: Bed[] = [], cut?: number) {
   const ctx = new OfflineAudioContext(2, rate * 2.3, rate),

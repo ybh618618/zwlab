@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { innerRadius, lathe, vesselProfile, wallGeometry, type Profile } from '../model/three/vessels'
+import { innerRadius, lathe, vesselProfile, wallGeometry, type Profile } from './vessels'
 import { ResourceTracker, type Disposable } from './resources'
 
 export const VOLUME_TABLE_SEGMENTS = 256

@@ -2,6 +2,7 @@
 export * from './types'
 export * from './catalog/elements'
 export * from './catalog/apparatus'
+export { devices, type Device } from './catalog/apparatusDevices'
 export * from './catalog/species'
 export * from './catalog/ions'
 export * from './catalog/rules'

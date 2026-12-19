@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { cueForEvent, createAudioDirector } from '../src/audio/director'
 
-vi.mock('../src/model/audio', () => ({
+vi.mock('../src/audio', () => ({
   playSound: vi.fn(),
   setSoundBeds: vi.fn(),
   clearSoundScene: vi.fn(),
@@ -18,7 +18,7 @@ describe('SimEvent audio director', () => {
   })
 
   it('emits and clears through the director lifecycle', async () => {
-    const audio = await import('../src/model/audio')
+    const audio = await import('../src/audio')
     const director = createAudioDirector()
     director.emit({ type: 'precipitation', atMs: 5, vesselId: 1 })
     expect(audio.playSound).toHaveBeenCalledTimes(1)

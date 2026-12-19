@@ -1,7 +1,7 @@
 import * as T from 'three'
-import type { Vessel } from '../engine'
+import type { RendererVessel } from './types'
 import { createUnits, lights } from './units'
-import { getSharedRenderer, sharedRendererSource, type SharedRendererHost } from '../../renderer-3d/sharedRenderer'
+import { getSharedRenderer, sharedRendererSource, type SharedRendererHost } from './sharedRenderer'
 
 export const THUMBNAIL_SIZE = 144
 /** Keep only a small LRU cache of data URLs; GPU render targets are released after each batch. */
@@ -17,7 +17,7 @@ type ThumbScene = {
   extent: T.Vector3
 }
 
-type Job = { vessel: Vessel; listeners: Set<(url: string) => void> }
+type Job = { vessel: RendererVessel; listeners: Set<(url: string) => void> }
 const cache = new Map<string, string>()
 const queue = new Map<string, Job>()
 let sceneInfo: ThumbScene | undefined
@@ -138,7 +138,7 @@ function touchCache(key: string, url: string) {
   }
 }
 
-function renderThumbnail(vessel: Vessel): string | undefined {
+function renderThumbnail(vessel: RendererVessel): string | undefined {
   const target = ensureTarget()
   const currentHost = host
   if (!target || !currentHost || currentHost.renderer.getContext().isContextLost()) return undefined
@@ -279,7 +279,7 @@ export function cachedThumbnail(key: string) {
   return found
 }
 
-export function requestThumbnail(key: string, vessel: Vessel, listener: (url: string) => void) {
+export function requestThumbnail(key: string, vessel: RendererVessel, listener: (url: string) => void) {
   const ready = cachedThumbnail(key)
   if (ready) {
     listener(ready)

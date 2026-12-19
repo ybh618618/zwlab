@@ -1,6 +1,6 @@
 import type { SimEvent } from '../core-sim/types'
-import { playSound, setSoundBeds, clearSoundScene } from '../model/audio'
-import type { Bed, Cue } from '../model/audio/mixer'
+import { playSound, setSoundBeds, clearSoundScene } from './index'
+import type { Bed, Cue } from './mixer'
 
 export interface AudioDirector {
   emit(event: SimEvent): void

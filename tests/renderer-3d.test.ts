@@ -27,7 +27,7 @@ import {
   volumeMarks,
   volumeTableFor,
 } from '../src/renderer-3d/vesselMesh'
-import { innerRadius, vesselProfile } from '../src/model/three/vessels'
+import { innerRadius, vesselProfile } from '../src/renderer-3d/vessels'
 import {
   SOLID_MORPHOLOGY_CAPS,
   approach,
@@ -101,7 +101,7 @@ import {
   clearThumbnailCache,
   requestThumbnail,
   thumbnailStats,
-} from '../src/model/three/thumbnails'
+} from '../src/renderer-3d/thumbnails'
 
 describe('optical / beer-lambert', () => {
   it('Cu2+ blue + Fe3+ yellow mixes subtractively to yellow-green', () => {

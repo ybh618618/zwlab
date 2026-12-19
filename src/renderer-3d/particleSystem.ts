@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { makeShardLayer, type ShatterPose, type ShardView } from '../model/three/shards'
+import { makeShardLayer, type ShatterPose, type ShardView } from './shards'
 import { ResourceTracker } from './resources'
 import { clamp01, hexToRgb, rgbToHex, linearToSrgb, srgbToLinear } from './optical'
 

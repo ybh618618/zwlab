@@ -35,9 +35,9 @@
 - **台面交互**：`Bench3D` 真物理渲染 + DOM 命中层，支持选择/Shift 多选、拖拽移动、右键/Delete 删除、空白平移、滚轮缩放、双击属性、方向键微调；底部操作条、空台引导、WebGL 不可用时的 2D 降级模式。
 - **试剂与检查器**：直接读取 core-sim `APPARATUS_SPECS`（70 件）与 `ALL_SPECIES`（416 种，含 44 种有机/配套试剂），支持中文/拼音/化学式/离子/相态检索；检查器按水相/有机相/固相/气相展示 mmol 与浓度，pH/电导/电压/电流/压强来自 core-sim 传感器求解器。
 - **课堂生态**：v2 控制台（`zhiwei.v2.workbench` 自动保存 + `zhiwei.v2.archives` 50 条归档 / JSON 导入导出 / `#v2=` URL 分享）、6 个语义任务（调用 core-sim `evaluateTask`，不绑定 vessel.id）、插件包（`validatePack`/`installPack` 真实注册进 `SPECIES`/`RULES_V2`/`RULE_MAP`，安装后立即参与反应，重载自动恢复）、传感器曲线与 CSV/SVG 导出、Markdown/HTML 实验报告、设置（主题/动效/背景/爆炸时长/方程符号/科学计数法/钴玻璃/新手引导）。
-- **声景**：SimEvent → 既有 WebAudio 程序化音效引擎（`src/audio/director`），音效开关随设置持久化。
+- **声景**：SimEvent → 既有 WebAudio 程序化音效引擎（`src/audio/`：`index` 实现入口 + `director`/`mixer`/`patches`/`scenes`），音效开关随设置持久化。
 
-> 旧 v1 交互台代码仍保留在 `src/app-ui/`、`src/model/`、`src/components/` 供旧单元测试引用，但不再被 `src/main.tsx` 挂载或打包；新应用入口只加载 `src/app-v2/`。
+> 旧 v1 交互台（`src/app-ui/`、`src/components/`、`src/model/`）已彻底移除；renderer-3d 所需的 units/vessels/models/shards/thumbnails 与音频 mixer/patches/scenes 已分别迁入 `src/renderer-3d/` 与 `src/audio/`，`src/main.tsx` 只加载 `src/app-v2/`。
 
 ## 打开实验台
 
@@ -53,7 +53,7 @@ npm run package:offline # 构建并生成离线 ZIP（需要 zip）
 ## 自动检查与测试门禁
 
 ```sh
-npm test                # Vitest：core-sim 守恒/分析化学/物理状态机/渲染 + v2 运行时/台面/面板/生态/插件 + 旧 v1 回归
+npm test                # Vitest：core-sim 守恒/分析化学/物理 + renderer-3d + audio + v2 运行时/台面/面板/生态/插件/架构边界
 npm run check           # TypeScript 类型检查
 npm run test:browser    # 对已构建离线 HTML 的 v2 Playwright 回归（18 步；需先 build；优先硬件 Vulkan WebGL，无 GPU 时回退 SwiftShader）
 npm run test:audio      # 离线双声道音色/时序/峰值验收
@@ -68,7 +68,7 @@ npm run verify:fast     # 快速门禁：TypeScript 类型检查 + 单元测试�
 2. **分析化学基准**：HCl/NaOH、HAc/NaOH、HCl/NH₃·H₂O、Na₂CO₃/HCl 滴定曲线误差 < 0.05 pH；H₂SO₄ 质量分数与密度表校准。
 3. **物理与状态机回归**：气密性水柱、倒吸炸裂、无石棉网裂损、倒放 CO₂ 漏气、I₂ 萃取、毒气暴露可逆、酸入水放热、无漏斗拒绝过滤、坏档隔离、深拷贝与方向键支架联动等。
 4. **渲染与资源治理**：体积积分/水平面/光学/粒子池/晶体均摊/Context Lost 状态机/资源 dispose 回归；缩略图单上下文与缓存上限。
-5. **架构边界**：`tests/architecture.test.ts` 校验 `core-sim` 零 React/DOM/Three/UI 依赖、renderer 不反向写业务状态；`tests/architecture-v2.test.ts` 校验 v2 台面不 import 旧 v1 运行时、状态源为 `WorldState`、只使用 `zhiwei.v2.*` 存储、插件注册进入线上物种/规则表。
+5. **架构边界**：`tests/architecture-v2.test.ts` 校验 `core-sim` 零 React/DOM/Three/UI 依赖、`renderer-3d`/`audio` 不反向依赖 v2 或已删除的 v1 目录、v2 台面不 import 旧 v1 运行时、状态源为 `WorldState`、只使用 `zhiwei.v2.*` 存储、插件注册进入线上物种/规则表；旧 `app-ui/components/model` 目录必须不存在。
 6. **v2 端到端**：`tests/browser-v2.mjs`（默认 `test:browser`）覆盖 416 试剂、AgCl 沉淀、倾倒、加热、撤销重做、保存重载、控制台/归档/分享、任务、插件安装卸载、传感器、报告、设置、手机抽屉与无 WebGL 降级；`tests/app-v2-*.test.ts` 覆盖运行时、台面、面板、生态与插件热注册。
 
 ## 目录结构
@@ -76,12 +76,10 @@ npm run verify:fast     # 快速门禁：TypeScript 类型检查 + 单元测试�
 ```text
 src/
 ├── core-sim/      纯 TS 仿真内核与数据（catalog / solvers / graph / compliance / sensors / tasks / plugins / schema / world）
-├── renderer-3d/   Three.js 真物理渲染、GPU 粒子、晶体与微观视图、单上下文缩略图
-├── audio/         SimEvent → WebAudio 声景导演
-├── app-v2/        v2 应用：state(WorldState store/命令/选择器/姿态/持久化/模拟) · bench · panels · ecosystem · App
-├── app-ui/        旧 v1 交互台（仅旧单元测试引用，不打包）
-├── model/         旧版兼容层与纯类型桥（re-export core-sim / app-ui/state）
-└── components/    旧版 v1 UI 组件（仅旧单元测试引用，不打包）
+├── renderer-3d/   Three.js 真物理渲染、GPU 粒子、晶体与微观视图、单上下文缩略图；
+│                  以及 v2 所需 3D 基础模块（units / vessels / models / shards / thumbnails / types）
+├── audio/         SimEvent → WebAudio 声景导演与程序化音效（index / director / mixer / patches / scenes）
+└── app-v2/        v2 应用：state(WorldState store/命令/选择器/姿态/持久化/模拟) · bench · panels · ecosystem · App
 ```
 
 更详细的重构映射见 [架构重构说明](docs/架构重构说明.md)，交互参考见 [NB 交互对照](docs/NB-交互对照.md)，通用规则维护见 [通用规则机制](docs/通用规则机制.md)。器材/试剂/反应清单见 `docs/*.csv`。

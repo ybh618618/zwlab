@@ -1,5 +1,5 @@
 import { LatheGeometry, Vector2 } from 'three'
-import { devices } from '../apparatus'
+import { devices } from '../core-sim'
 
 type RY = readonly [radius: number, height: number]
 export type Profile = { outer: RY[]; inner: RY[]; x: number; ceramic?: boolean; amber?: boolean }

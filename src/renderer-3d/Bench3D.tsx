@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import type { ModelPose, PipePose } from '../model/three/bench'
+import type { ModelPose, PipePose } from './types'
 import { createBenchScene, type BenchSceneHandle } from './benchScene'
 
 export interface Bench3DProps {

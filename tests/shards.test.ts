@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { shardFlight, type ShardView, type ShatterPose } from '../src/model/three/shards'
+import { shardFlight, type ShardView, type ShatterPose } from '../src/renderer-3d/shards'
 
 const pose: ShatterPose = { x: 215, y: -88, size: 150, seed: 1, delay: 0, duration: 760, reduced: false }
 function projected(view: ShardView, point: ReturnType<typeof shardFlight>) {

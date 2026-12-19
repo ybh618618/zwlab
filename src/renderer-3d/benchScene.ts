@@ -1,7 +1,7 @@
 import * as T from 'three'
-import type { ModelPose, PipePose } from '../model/three/bench'
-import { createUnits, mesh } from '../model/three/units'
-import { devices } from '../model/apparatus'
+import { devices } from '../core-sim'
+import type { ModelPose, PipePose } from './types'
+import { createUnits, mesh } from './units'
 import {
   createSceneManager,
   type SceneManagerHandle,
@@ -17,11 +17,6 @@ export interface BenchSettings {
   x: number
   y: number
   zoom: number
-}
-
-type ExtraPose = ModelPose & {
-  emitters?: EmitterRequest[]
-  fumeHood?: boolean
 }
 
 export interface BenchSceneOptions extends SceneManagerOptions {
@@ -52,10 +47,9 @@ export interface BenchSceneHandle {
 }
 
 /**
- * Drop-in replacement for model/three/bench.ts createBench using the upgraded
- * renderer-3d scene manager (narrow-FOV perspective / orthographic switch,
- * bounded orbit, best-view reset, context-loss self healing) while keeping the
- * same sync(width,height,poses,paths,settings) contract.
+ * Bench scene built on the upgraded renderer-3d scene manager (narrow-FOV
+ * perspective / orthographic switch, bounded orbit, best-view reset,
+ * context-loss self healing) while keeping the sync(width,height,poses,paths,settings) contract.
  */
 export function createBenchScene(canvas: HTMLCanvasElement, options: BenchSceneOptions = {}): BenchSceneHandle {
   const sm = createSceneManager(canvas, {
@@ -136,8 +130,7 @@ export function createBenchScene(canvas: HTMLCanvasElement, options: BenchSceneO
 
   const buildEmitters = (poses: readonly ModelPose[]): EmitterRequest[] => {
     const list: EmitterRequest[] = [...manualEmitters]
-    for (const raw of poses) {
-      const pose = raw as ExtraPose
+    for (const pose of poses) {
       if (pose.emitters?.length) list.push(...pose.emitters)
       const v = pose.vessel
       if (!autoParticles || v.sealed || !(v.vol > 0)) continue
@@ -277,5 +270,5 @@ export function createBenchScene(canvas: HTMLCanvasElement, options: BenchSceneO
   }
 }
 
-/** Alias matching the legacy createBench(canvas) signature. */
+/** Alias for the historical createBench(canvas) signature. */
 export const createBench = createBenchScene

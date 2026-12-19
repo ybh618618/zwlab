@@ -1,6 +1,6 @@
 // Physically inspired, deterministic colour/optics helpers for solutions.
 // Pure TypeScript (no DOM/Three) so it can be unit-tested and reused by
-// renderer-3d, model/three/units.ts and UI previews.
+// renderer-3d, renderer-3d/units.ts and UI previews.
 
 export type RGB = [number, number, number]
 

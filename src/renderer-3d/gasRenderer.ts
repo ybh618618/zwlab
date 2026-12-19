@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { vesselProfile, type Profile } from '../model/three/vessels'
+import { vesselProfile, type Profile } from './vessels'
 import { ResourceTracker } from './resources'
 import { createLiquidGeometry } from './vesselMesh'
 

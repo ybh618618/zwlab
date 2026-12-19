@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { devices } from '../apparatus'
+import { devices } from '../core-sim'
 import { lathe, vesselProfile, wallGeometry } from './vessels'
 
 export type Part =

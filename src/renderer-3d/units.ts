@@ -1,13 +1,8 @@
 import * as T from 'three'
-import { chemicals } from '../chemistry'
-import { fluid, gases, liquids, pH, solidPiece, solids, type Vessel } from '../engine'
-import { heldPoint } from '../gasContact'
-import { suspension } from '../phenomena'
+import { devices } from '../core-sim'
 import { buildModel, type Part, type ToolGeometry } from './models'
 import { innerRadius, lathe, vesselProfile } from './vessels'
-import type { ModelPose } from './bench'
-import { devices } from '../apparatus'
-import { SOLUTE_OPTICAL, computeLiquidOptical, type OpticalComponent } from '../../renderer-3d/optical'
+import type { ModelPose, RendererVessel } from './types'
 import {
   buildVolumeMarkGeometry,
   createLiquidGeometry,
@@ -20,18 +15,16 @@ import {
   volumeTableFor,
   type LiquidLayerInput,
   type Vec3,
-} from '../../renderer-3d/vesselMesh'
+} from './vesselMesh'
 import {
   createSolidGeometryTemplates,
   createSolidRenderer,
-  type SolidInput,
-  type SolidMorphology,
   type SolidRendererHandle,
-} from '../../renderer-3d/solidRenderer'
-import { gasOpacity, mixGasColor } from '../../renderer-3d/gasRenderer'
+} from './solidRenderer'
+import { gasOpacity, mixGasColor } from './gasRenderer'
 
-const itemSize = (v: Vessel) => devices[v.key].height
-const itemWidth = (v: Vessel) => devices[v.key].width
+const itemSize = (v: RendererVessel) => devices[v.key]?.height ?? 150
+const itemWidth = (v: RendererVessel) => devices[v.key]?.width ?? 80
 
 const colors: Record<Exclude<Part, 'glass' | 'amber'>, [number, number, number]> = {
   ceramic: [0xe8edf0, 0.22, 0.04],
@@ -59,70 +52,8 @@ export function lights(scene: T.Scene) {
   scene.add(daylight, fill, new T.HemisphereLight(0xf7fbff, 0x718293, 1.25))
 }
 
-type PoseExtras = ModelPose & {
-  layers?: LiquidLayerInput[]
-  solids?: SolidInput[]
-  settlingProgress?: number
-  turbidity?: number
-}
-const FLOCCULENT = new Set(['Cu(OH)2', 'Fe(OH)3', 'Al(OH)3', 'AgCl', 'Mg(OH)2', 'CuCO3'])
-const STRIP_SOLIDS = new Set(['Mg', 'Al'])
-
-function legacySolidInputs(item: Vessel, pose: PoseExtras): SolidInput[] {
-  if (pose.solids) return pose.solids.filter((solid) => solid.mmol > 0)
-  const cloud = suspension(item)
-  return solids(item).map((speciesId) => {
-    const piece = solidPiece(speciesId)
-    const morphology: SolidMorphology = piece
-      ? STRIP_SOLIDS.has(speciesId)
-        ? 'strip'
-        : 'block'
-      : FLOCCULENT.has(speciesId) || (cloud && chemicals[speciesId]?.color === cloud.color)
-        ? 'floc'
-        : 'powder'
-    return {
-      speciesId,
-      mmol: item.mix[speciesId],
-      morphology,
-      color: chemicals[speciesId]?.color || undefined,
-      settlingProgress: pose.settlingProgress,
-    }
-  })
-}
-
-function legacyLiquidLayers(item: Vessel, pose: PoseExtras): LiquidLayerInput[] {
-  if (pose.layers) return pose.layers.filter((layer) => layer.volumeMl > 1e-5)
-  const volume = pose.volume ?? item.vol
-  if (!(volume > 0.01)) return []
-  const components: OpticalComponent[] = []
-  for (const species of liquids(item)) {
-    const spec = chemicals[species]
-    if (!spec?.color) continue
-    const props = SOLUTE_OPTICAL[species] ?? SOLUTE_OPTICAL[species.split(':')[0]]
-    const concentrationM = item.vol > 0 ? (item.mix[species] ?? 0) / item.vol : 0.1
-    components.push(
-      props
-        ? { color: props.color, concentrationM, molarAbsorptivity: props.molarAbsorptivity }
-        : { color: spec.color, concentrationM },
-    )
-  }
-  const ph = pH(item)
-  const cloud = suspension(item)
-  const optical = computeLiquidOptical({
-    components,
-    indicator: item.indicator && ph !== null ? { kind: item.indicator, ph } : undefined,
-    turbidity: pose.turbidity ?? (cloud ? Math.min(1, cloud.opacity) : 0),
-    settlingProgress: pose.settlingProgress ?? 0,
-    scatterColor: cloud?.color,
-    baseOpacity: 0.16,
-  })
-  let color = pose.color || optical.color
-  if (!pose.color && !components.length && !item.indicator && !cloud) {
-    const legacy = fluid(item)
-    if (legacy) color = legacy
-  }
-  return [{ volumeMl: Math.min(volume, item.cap || volume), color, opacity: pose.color ? Math.max(0.28, optical.opacity) : optical.opacity, kind: 'aq' }]
-}
+/** Anchor point of a solid held by tweezers or tongs. */
+const heldPoint = (v: RendererVessel) => (v.key === 'tongs' ? { x: 45.5, y: 199 } : { x: 20, y: 172 })
 
 export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?: T.Material) {
   const glass = (amber: boolean) =>
@@ -241,7 +172,7 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
     return geometry
   }
 
-  const addUnit = (v: Vessel, preview = false) => {
+  const addUnit = (v: RendererVessel, preview = false) => {
     const root = new T.Group(),
       turn = new T.Group(),
       body = new T.Group(),
@@ -296,7 +227,7 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
       }
     }
     let solidRenderer: SolidRendererHandle | undefined
-    const gasTint = v.stock ? chemicals[v.stock]?.color : undefined
+    const gasTint = v.stockColor
     const skin = v.key === 'gasBag' ? gasSkin.clone() : gasSkin
     if (v.key === 'gasBag' && gasTint) skin.color.set(gasTint)
     const bag = mesh(sphere, skin),
@@ -416,7 +347,6 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
       },
       show(pose: ModelPose, fast: boolean, order: number) {
         const { vessel: item, left, top, scale, angle } = pose
-        const extra = pose as PoseExtras
         root.visible = true
         root.scale.setScalar(scale)
         root.position.set(left, -top, (pose.z ?? 0) + order * 0.16)
@@ -438,7 +368,7 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
         }
         const volume = pose.volume ?? item.vol
         if (profile) {
-          liquidState = legacyLiquidLayers(item, extra)
+          liquidState = (pose.layers ?? []).filter((layer) => layer.volumeMl > 1e-5)
           refreshLiquid()
           const [, rim] = profile.outer.at(-1)!
           const bottle = ['bottle', 'wide', 'amber'].includes(item.key)
@@ -452,7 +382,7 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
           }
         }
         // All solids render together via morphology-grouped InstancedMesh + setColorAt.
-        const solidInputs = legacySolidInputs(item, extra)
+        const solidInputs = (pose.solids ?? []).filter((solid) => solid.mmol > 0)
         if (solidInputs.length || solidRenderer) {
           if (!solidRenderer) {
             solidRenderer = createSolidRenderer({ templates: solidTemplates })
@@ -480,9 +410,9 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
         }
         // Coloured gas volume on the main bench (not just previews).
         if (profile) {
-          const amounts = gases(item)
-            .map((id) => ({ id, mmol: item.mix[id] ?? 0 }))
-            .filter((entry) => entry.mmol > 0)
+          const amounts = Object.entries(item.gasMmol)
+            .filter(([, mmol]) => mmol > 0)
+            .map(([id, mmol]) => ({ id, mmol }))
           const mixed = mixGasColor(amounts)
           if (mixed.color) {
             if (!gasMesh) {
@@ -509,12 +439,12 @@ export function createUnits(scene: T.Scene, shadowG?: T.BufferGeometry, shadowM?
           }
         }
         if (item.key === 'gasBag') {
-          const contents = gases(item),
-            total = contents.reduce((n, k) => n + item.mix[k], 0)
+          const contents = Object.entries(item.gasMmol).filter(([, mmol]) => mmol > 0),
+            total = contents.reduce((n, [, mmol]) => n + mmol, 0)
           const swell = 0.22 + (0.78 * total) / (total + 0.25)
           bag.position.y = 46
           bag.scale.set(61, 39 * swell, 18 * swell)
-          const amounts = contents.map((id) => ({ id, mmol: item.mix[id] ?? 0 }))
+          const amounts = contents.map(([id, mmol]) => ({ id, mmol }))
           const mixed = mixGasColor(amounts)
           const tint = mixed.color ?? initialTint
           if (tint) skin.color.set(tint)

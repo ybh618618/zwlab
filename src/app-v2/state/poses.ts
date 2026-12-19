@@ -1,5 +1,5 @@
-import type { ModelPose, PipePose } from '../../model/three/bench'
-import { liquidVolume, normalizeSpeciesId, type WorldState, type WorldVessel } from '../../core-sim'
+import type { ModelPose, PipePose, RendererVessel } from '../../renderer-3d/types'
+import { liquidVolume, type WorldState, type WorldVessel } from '../../core-sim'
 import { chemicals as legacyChemicals } from '../../core-sim/catalog/legacyChemistry'
 import type { SolidInput, SolidMorphology } from '../../renderer-3d/solidRenderer'
 import type { LiquidLayerInput } from '../../renderer-3d/vesselMesh'
@@ -11,61 +11,29 @@ import { speciesColor, vesselColor, vesselLayers } from './selectors'
 export { vesselBox, DEFAULT_VIEW } from './geometry'
 export type { BenchView, VesselBox } from './geometry'
 
-type PoseExtras = {
-  layers?: LiquidLayerInput[]
-  solids?: SolidInput[]
-  turbidity?: number
-  settlingProgress?: number
-  emitters?: EmitterRequest[]
-}
-
-type RendererPose = ModelPose & PoseExtras
-
 const hasLegacy = (id: string): boolean => Object.prototype.hasOwnProperty.call(legacyChemicals, id)
 
-/** Build the legacy-like Vessel object expected by renderer-3d units from a WorldState vessel. */
-function legacyVessel(v: WorldVessel): ModelPose['vessel'] {
-  const mix: Record<string, number> = {}
-  const add = (id: string, mmol: number) => {
-    if (!(mmol > 1e-7) || !hasLegacy(id)) return
-    mix[id] = (mix[id] ?? 0) + mmol
-  }
-  const aq = v.chem.aqueous
-  if (aq && aq.volumeMl > 0) {
-    add('H2O', aq.volumeMl / 0.018 + (aq.species.H2O ?? 0))
-    for (const [id, mmol] of Object.entries(aq.species)) if (id !== 'H2O') add(normalizeSpeciesId(id), mmol)
-  }
-  const org = v.chem.organic
-  if (org && org.volumeMl > 0) {
-    for (const [id, mmol] of Object.entries(org.species)) add(normalizeSpeciesId(id), mmol)
-  }
-  for (const solid of v.chem.solids) add(solid.speciesId, solid.mmol)
-  for (const [id, mmol] of Object.entries(v.chem.gasMmol)) add(id, mmol)
-  const indicator = Object.entries(v.chem.indicators).find(([, mmol]) => mmol > 0)?.[0] ?? ''
+/** Build the structured vessel snapshot consumed by the renderer from a WorldState vessel. */
+function rendererVessel(v: WorldVessel): RendererVessel {
   const legacy = v.legacy ?? {}
-  const vessel = {
+  const gasMmol: Record<string, number> = {}
+  for (const [id, mmol] of Object.entries(v.chem.gasMmol)) {
+    if (mmol > 1e-7 && hasLegacy(id)) gasMmol[id] = (gasMmol[id] ?? 0) + mmol
+  }
+  const stockColor = v.stock && hasLegacy(v.stock) ? legacyChemicals[v.stock]?.color || undefined : undefined
+  return {
     id: v.id,
     key: v.key,
-    name: v.name,
-    x: v.x,
-    y: v.y,
-    angle: v.angle,
-    temp: v.chem.temperatureC,
     cap: v.capMl,
     vol: liquidVolume(v),
-    mix,
-    indicator,
+    temp: v.chem.temperatureC,
     sealed: v.sealed,
     on: !!v.heat?.active || v.on === true,
     folded: legacy.folded === true,
     ...(v.holder !== undefined ? { holder: v.holder } : {}),
-    ...(v.stock && hasLegacy(v.stock) ? { stock: v.stock } : {}),
-    ...(v.labels?.top ? { topLabel: v.labels.top } : {}),
-    ...(v.labels?.bottom ? { bottomLabel: v.labels.bottom } : {}),
-    ...(v.showEquation !== undefined ? { showEquation: v.showEquation } : {}),
-    ...(v.showParameters !== undefined ? { showParameters: v.showParameters } : {}),
+    ...(stockColor ? { stockColor } : {}),
+    gasMmol,
   }
-  return vessel as unknown as ModelPose['vessel']
 }
 
 const FX_EMITTER: Partial<Record<V2Fx['kind'], { kind: EmitterRequest['kind']; count: number; priority: number; color?: string }>> = {
@@ -199,7 +167,7 @@ export function buildBenchPoses(
   const { view, reducedMotion } = resolveOptions(viewOrOpts)
   const selected = new Set(selection)
   const now = Date.now()
-  const poses: RendererPose[] = []
+  const poses: ModelPose[] = []
   for (const vessel of world.vessels) {
     if (vessel.key === 'label') continue
     const box = vesselBox(vessel, view)
@@ -215,8 +183,8 @@ export function buildBenchPoses(
     const fineSolids = solids.filter((s) => FINE_SOLIDS.has(s.morphology ?? 'powder')).reduce((sum, s) => sum + s.mmol, 0)
     const turbidity = Math.min(0.6, (fineSolids > 1e-6 ? Math.min(0.25, fineSolids * 0.02) : 0) + (freshFx?.kind === 'precipitate' ? 0.3 : 0))
     const settling = solids.length ? solids.reduce((sum, s) => sum + (s.settlingProgress ?? 0), 0) / solids.length : 0
-    const pose: RendererPose = {
-      vessel: legacyVessel(vessel),
+    const pose: ModelPose = {
+      vessel: rendererVessel(vessel),
       left: box.left,
       top: box.top,
       scale: view.zoom,
@@ -231,7 +199,7 @@ export function buildBenchPoses(
     }
     poses.push(pose)
   }
-  return { poses: poses as unknown as ModelPose[], paths: buildPipePoses(world, view) }
+  return { poses, paths: buildPipePoses(world, view) }
 }
 
 /** Convenience alias used by tests/UI code. */

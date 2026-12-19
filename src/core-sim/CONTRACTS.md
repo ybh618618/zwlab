@@ -1,6 +1,6 @@
 # nblab 2.0 core-sim contracts (team integration)
 
-All domain modules are pure TypeScript (no React/DOM/Three imports) except `src/app-ui`, `src/renderer-3d`, `src/audio`.
+The core-sim domain modules are pure TypeScript (no React/DOM/Three imports); React/Three/WebAudio live only in `src/app-v2`, `src/renderer-3d` and `src/audio`.
 
 Shared types: `src/core-sim/types.ts`; Zod schemas: `src/core-sim/schema/state.ts`; elements: `src/core-sim/catalog/elements.ts`.
 
@@ -28,7 +28,7 @@ Shared types: `src/core-sim/types.ts`; Zod schemas: `src/core-sim/schema/state.t
 `index.ts`: re-export all of the above.
 
 ## Ownership
-- core-chem: `src/core-sim/catalog/{species,ions,rules}.ts`, `src/core-sim/solvers/{equilibrium,kinetics,thermo,phaseSplit}.ts`, tests in `tests/core-chem*.test.ts`.
-- core-physics: `src/core-sim/catalog/apparatus.ts`, `src/core-sim/schema/migrate.ts`, `src/core-sim/graph/`, `src/core-sim/compliance/`, `src/core-sim/sensors/`, `src/core-sim/tasks/`, `src/core-sim/plugins/`, `src/core-sim/solvers/gasNetwork.ts`, `src/core-sim/world.ts`, `src/core-sim/index.ts`, tests in `tests/core-physics*.test.ts`.
-- renderer: `src/renderer-3d/**`, `src/model/three/{units,vessels,thumbnails}.ts` (preserve existing exports for browser tests), `src/model/three/models.ts` only if needed.
-- app-ui: `src/app-ui/**`, `src/components/{Supply,Inspector,Dialogs,Common}.tsx`, `src/components/Desk.tsx` only minimal additions, `src/main.tsx`, `src/model/store.ts` (preserve existing exports/tests), `src/model/stock.ts`, `src/style.css`.
+- core-sim: `src/core-sim/**` (catalog / solvers / graph / compliance / sensors / tasks / plugins / schema / world), tests in `tests/core-*.test.ts`.
+- renderer-3d: `src/renderer-3d/**` (including migrated `units`/`vessels`/`models`/`shards`/`thumbnails`/`types`), tests in `tests/renderer-3d.test.ts`, `tests/three-models.test.ts`, `tests/shards.test.ts`.
+- audio: `src/audio/**` (`index`/`director`/`mixer`/`patches`/`scenes`), tests in `tests/audio.test.ts`, `tests/audio-director.test.ts`, `tests/audio-browser.mjs`.
+- app-v2: `src/app-v2/**`, `src/main.tsx`, `src/style.css`, tests in `tests/app-v2-*.test.ts`, `tests/browser-v2.mjs`.
