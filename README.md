@@ -85,3 +85,7 @@ src/
 更详细的重构映射见 [架构重构说明](docs/架构重构说明.md)，交互参考见 [NB 交互对照](docs/NB-交互对照.md)，通用规则维护见 [通用规则机制](docs/通用规则机制.md)。器材/试剂/反应清单见 `docs/*.csv`。
 
 > 仿真现象与数值为教学模型输出，不用于判断真实实验可行性与安全。真实实验请严格遵守实验室规范并在教师指导下进行。
+
+## 许可证
+
+本项目以 **GNU Lesser General Public License v3.0（LGPL-3.0）** 发布，许可证全文见 [LICENSE](LICENSE)；LGPL-3.0 引用的 GNU GPL v3.0 全文见 [COPYING](COPYING)。第三方依赖的许可证声明见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
