@@ -12,6 +12,7 @@ import {
 const sounds = {
   'glass-light': true,
   'glass-deep': true,
+  'glass-shatter': true,
   metal: true,
   ceramic: true,
   wood: true,
@@ -29,6 +30,7 @@ const sounds = {
   suction: true,
   filter: true,
   distill: true,
+  dissolve: true,
   grains: true,
   solid: true,
   scoop: true,
@@ -48,6 +50,8 @@ const sounds = {
   effervescence: true,
   'rapid-bubbles': true,
   'surface-fizz': true,
+  'spark-crackle': true,
+  'h2-pop': true,
   splash: true,
   flash: true,
   pressure: true,
@@ -58,6 +62,7 @@ const sounds = {
   crystal: true,
   readout: true,
   weigh: true,
+  'compliance-warn': true,
   finish: true,
   enable: true,
   undo: true,
@@ -68,7 +73,7 @@ describe('procedural audio design', () => {
   it('defines safe finite envelopes and bounded synthesis for every patch', () => {
     for (const kind of Object.keys(sounds) as Sound[]) {
       for (const duration of [0.09, 0.7, 2.5]) {
-        const { notes } = patch(kind, { duration, intensity: 1, size: 0, count: 7 }, 10321)
+        const { notes } = patch(kind, { duration, intensity: 1, size: 0, count: 16, debris: true }, 10321)
         expect(notes.length, kind).toBeGreaterThan(0)
         expect(notes.length, kind).toBeLessThanOrEqual(80)
         for (const note of notes) {
@@ -84,6 +89,21 @@ describe('procedural audio design', () => {
     }
     expect(patch('pour', {}, 1234)).toEqual(patch('pour', {}, 1234))
     expect(patch('pour', {}, 1234)).not.toEqual(patch('pour', {}, 4321))
+    const plainFlash = patch('flash', { intensity: 1 }, 99)
+    const debrisFlash = patch('flash', { intensity: 1, debris: true }, 99)
+    expect(debrisFlash.notes.length).toBeGreaterThan(plainFlash.notes.length)
+    expect(plainFlash.notes.some((n) => n.hz < 160 && n.wave === 'sine')).toBe(true)
+    const shatter = patch('glass-shatter', { intensity: 1, duration: 0.9 }, 42)
+    expect(shatter.bus).toBe('reaction')
+    expect(shatter.notes.length).toBeGreaterThan(15)
+    const pop = patch('h2-pop', { intensity: 0.9 }, 42)
+    expect(pop.bus).toBe('reaction')
+    expect(pop.notes.some((n) => n.wave === 'sine' && (n.end ?? n.hz) < n.hz)).toBe(true)
+    const warn = patch('compliance-warn', { intensity: 0.6 }, 42)
+    expect(warn.bus).toBe('feedback')
+    const warnWaves = warn.notes.filter((n) => n.wave === 'sine' && n.level > 0.05)
+    expect(warnWaves.length).toBe(2)
+    expect(warnWaves[1]!.hz).toBeLessThan(warnWaves[0]!.hz)
   })
 
   it('maps materials and independent observation channels, leaving pure color change silent', () => {

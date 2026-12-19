@@ -16,6 +16,7 @@ import {
   liquidVolume,
   molarMassOf,
   netMassG,
+  organicDensityOf,
   resolveIndicatorId,
   saturationLimitM,
   searchSpecies,
@@ -33,9 +34,8 @@ import {
 import type { AddSpeciesOptions } from '../contracts'
 
 /**
- * Pure logic for the v2 supply / inspector panels and the add-species / transfer dialogs.
+ * Pure logic for the v2 NB-style supply shelf, inspector panel and add-species / transfer dialogs.
  * Everything here is deterministic and DOM-free so it can be unit-tested without jsdom.
- * The data source is always core-sim (APPARATUS_SPECS / ALL_SPECIES / searchSpecies / sensors).
  */
 
 export const WATER_ML_PER_MMOL = 0.018
@@ -44,7 +44,66 @@ export const GAS_ML_PER_MMOL = 24.45
 export const CRACK_PRESSURE_KPA = 260
 
 // ---------------------------------------------------------------------------
-// Apparatus
+// Formula formatting & reagent container silhouettes
+// ---------------------------------------------------------------------------
+
+const SUBSCRIPT_DIGITS: Record<string, string> = {
+  '0': '₀',
+  '1': '₁',
+  '2': '₂',
+  '3': '₃',
+  '4': '₄',
+  '5': '₅',
+  '6': '₆',
+  '7': '₇',
+  '8': '₈',
+  '9': '₉',
+}
+
+/** Convert ASCII stoichiometric digits in a chemical formula into Unicode subscripts (e.g. H2SO4 -> H₂SO₄). */
+export function formatFormula(formula: string): string {
+  if (!formula) return ''
+  // Leave stoichiometric digits after dot hydrates intact (e.g. CuSO4·5H2O -> CuSO₄·5H₂O)
+  return formula.replace(/([A-Za-z)\]])(\d+)/g, (_, prefix: string, digits: string) => {
+    const sub = digits.replace(/\d/g, (d) => SUBSCRIPT_DIGITS[d] ?? d)
+    return `${prefix}${sub}`
+  })
+}
+
+export type BottleKind = 'amber' | 'narrow' | 'wide' | 'gas'
+
+const LIGHT_SENSITIVE_IDS = new Set([
+  'AgNO3',
+  'HNO3:conc',
+  'H2O2',
+  'Br2',
+  'Br2:aq',
+  'Br2:CCl4',
+  'I2',
+  'I2:aq',
+  'I2:CCl4',
+  'KMnO4',
+  'KMnO4:s',
+  'HClO',
+  'AgCl',
+  'AgBr',
+  'AgI',
+  'NO2',
+])
+
+export function isLightSensitiveSpecies(spec: Pick<CoreSpeciesSpec, 'id' | 'lightSensitive'>): boolean {
+  return spec.lightSensitive === true || LIGHT_SENSITIVE_IDS.has(spec.id)
+}
+
+export function bottleKindOf(spec: Pick<CoreSpeciesSpec, 'id' | 'phase' | 'lightSensitive'>): BottleKind {
+  if (spec.phase === 'g') return 'gas'
+  if (spec.phase === 's') return 'wide'
+  if (isLightSensitiveSpecies(spec)) return 'amber'
+  return 'narrow'
+}
+
+// ---------------------------------------------------------------------------
+// Apparatus (full catalog + NB-style vertical category rail)
 // ---------------------------------------------------------------------------
 
 export const APPARATUS_CATEGORY_ORDER: ApparatusCategory[] = [
@@ -78,7 +137,7 @@ export interface ApparatusEntry {
   spec: ApparatusSpec
 }
 
-/** All apparatus in a stable, category-grouped order (core-sim APPARATUS_SPECS). */
+/** All apparatus in a stable, category-grouped order. */
 export function apparatusEntries(): ApparatusEntry[] {
   const order = new Map(APPARATUS_CATEGORY_ORDER.map((category, index) => [category, index]))
   return Object.entries(APPARATUS_SPECS)
@@ -114,11 +173,110 @@ export function filterApparatus(query: string, category: ApparatusCategory | 'al
   })
 }
 
+export type NbApparatusCategoryId =
+  | 'common'
+  | 'container'
+  | 'heating-support'
+  | 'measuring'
+  | 'separation'
+  | 'gas-connection'
+  | 'transfer-testing'
+  | 'electro'
+
+export const NB_COMMON_APPARATUS_KEYS = [
+  'beaker',
+  'tube',
+  'flask',
+  'lamp',
+  'stand',
+  'cylinder',
+  'dropper',
+  'rod',
+  'jar',
+  'water',
+  'funnel',
+  'balance',
+  'buret',
+  'sep',
+] as const
+
+export const NB_ELECTRO_APPARATUS_KEYS = ['electro', 'ammeter', 'voltmeter', 'saltBridge'] as const
+
+const ELECTRO_KEY_SET = new Set<string>(NB_ELECTRO_APPARATUS_KEYS)
+
+function matchesNbApparatusCategory(key: string, spec: ApparatusSpec, category: NbApparatusCategoryId): boolean {
+  switch (category) {
+    case 'common':
+      return (NB_COMMON_APPARATUS_KEYS as readonly string[]).includes(key)
+    case 'container':
+      return spec.category === 'container'
+    case 'heating-support':
+      return spec.category === 'heating' || spec.category === 'support'
+    case 'measuring':
+      return spec.category === 'measuring'
+    case 'separation':
+      return spec.category === 'separation'
+    case 'gas-connection':
+      return spec.category === 'gas' || spec.category === 'connection'
+    case 'transfer-testing':
+      return spec.category === 'transfer' || spec.category === 'testing' || spec.category === 'auxiliary'
+    case 'electro':
+      return ELECTRO_KEY_SET.has(key)
+  }
+}
+
+export const NB_APPARATUS_CATEGORIES: { id: NbApparatusCategoryId; label: string; count: number }[] = (
+  [
+    ['common', '常用'],
+    ['container', '容器'],
+    ['heating-support', '加热固定'],
+    ['measuring', '计量'],
+    ['separation', '分离'],
+    ['gas-connection', '气体'],
+    ['transfer-testing', '检验'],
+    ['electro', '电化学'],
+  ] as const
+).map(([id, label]) => ({
+  id,
+  label,
+  count: Object.entries(APPARATUS_SPECS).filter(([key, spec]) => matchesNbApparatusCategory(key, spec, id)).length,
+}))
+
+/** Filter apparatus for the NB-style vertical category rail (search searches across the whole catalog). */
+export function filterNbApparatus(query: string, category: NbApparatusCategoryId = 'common'): ApparatusEntry[] {
+  const q = query.trim().toLowerCase()
+  const list = apparatusEntries()
+  if (q) {
+    return list.filter(({ key, spec }) => {
+      const haystack = [spec.name, spec.help ?? '', key, APPARATUS_CATEGORY_LABELS[spec.category] ?? ''].join(' ').toLowerCase()
+      return haystack.includes(q)
+    })
+  }
+  if (category === 'common') {
+    const out: ApparatusEntry[] = []
+    for (const key of NB_COMMON_APPARATUS_KEYS) {
+      const spec = APPARATUS_SPECS[key]
+      if (spec) out.push({ key, spec })
+    }
+    return out
+  }
+  if (category === 'electro') {
+    const out: ApparatusEntry[] = []
+    for (const key of NB_ELECTRO_APPARATUS_KEYS) {
+      const spec = APPARATUS_SPECS[key]
+      if (spec) out.push({ key, spec })
+    }
+    return out
+  }
+  return list.filter(({ key, spec }) => matchesNbApparatusCategory(key, spec, category))
+}
+
 // ---------------------------------------------------------------------------
-// Species filters
+// Species filters & NB-style reagent categories
 // ---------------------------------------------------------------------------
 
 export type SpeciesPhaseFilter = 'all' | 'organic' | 'aq' | 'l' | 's' | 'g' | 'org'
+export type NbPhasePill = 'all' | 'liq' | 's' | 'g'
 
 export const PHASE_LABELS: Record<Phase, string> = {
   aq: '水溶液',
@@ -127,6 +285,13 @@ export const PHASE_LABELS: Record<Phase, string> = {
   s: '固体',
   g: '气体',
 }
+
+export const NB_PHASE_PILLS: { id: NbPhasePill; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'liq', label: '液' },
+  { id: 's', label: '固' },
+  { id: 'g', label: '气' },
+]
 
 export const SPECIES_PHASE_FILTERS: { id: SpeciesPhaseFilter; label: string; count: number }[] = [
   { id: 'all', label: '全部', count: ALL_SPECIES.length },
@@ -149,6 +314,130 @@ export const SPECIES_GROUPS: string[] = (() => {
   const present = new Set(ALL_SPECIES.map((spec) => spec.group).filter((group): group is string => !!group))
   return [...GROUP_ORDER.filter((group) => present.has(group)), ...[...present].filter((group) => !GROUP_ORDER.includes(group))]
 })()
+
+export type NbReagentCategoryId =
+  | 'common'
+  | '单质'
+  | '氧化物'
+  | '酸'
+  | '碱'
+  | '盐'
+  | '有机物'
+  | 'indicators'
+
+export const NB_COMMON_REAGENT_IDS = [
+  'H2O',
+  'HCl',
+  'H2SO4',
+  'H2SO4:conc',
+  'HNO3',
+  'HNO3:conc',
+  'NaOH',
+  'Ca(OH)2',
+  'NH3·H2O',
+  'NaCl:s',
+  'Na2CO3',
+  'NaHCO3',
+  'CaCO3',
+  'CuSO4',
+  'AgNO3',
+  'FeCl3',
+  'KMnO4:s',
+  'KClO3:s',
+  'MnO2',
+  'Na',
+  'Fe',
+  'Cu',
+  'Zn',
+  'Mg',
+  'Al',
+  'C2H5OH',
+  'CH3COOH',
+  'CH3CHO',
+  'I2:aq',
+  'CCl4',
+  'H2O2',
+  'KMnO4',
+  'BaCl2',
+  'KSCN',
+  'Br2:aq',
+  'NaCl',
+  'CH3COONa',
+  'NH4Cl',
+] as const
+
+export const NB_TESTING_REAGENT_IDS = [
+  'KI',
+  'KSCN',
+  'NH4SCN',
+  'starch',
+  'Ag(NH3)2OH',
+  'Br2:aq',
+  'Br2:CCl4',
+  'I2:aq',
+  'I2:CCl4',
+  'Ca(OH)2',
+  'KMnO4',
+  'FeCl3',
+  'BaCl2',
+  'AgNO3',
+  'CuSO4',
+  'Pb(NO3)2',
+  'Na2S',
+  'H2O2',
+] as const
+
+function matchesNbPhasePill(spec: CoreSpeciesSpec, pill: NbPhasePill): boolean {
+  if (pill === 'all') return true
+  if (pill === 'liq') return spec.phase === 'aq' || spec.phase === 'l' || spec.phase === 'org'
+  return spec.phase === pill
+}
+
+function speciesByOrderedIds(ids: readonly string[]): CoreSpeciesSpec[] {
+  const seen = new Set<string>()
+  const out: CoreSpeciesSpec[] = []
+  for (const id of ids) {
+    if (seen.has(id)) continue
+    const spec = getSpecies(id)
+    if (!spec) continue
+    seen.add(id)
+    out.push(spec)
+  }
+  return out
+}
+
+export const NB_REAGENT_CATEGORIES: { id: NbReagentCategoryId; label: string }[] = [
+  { id: 'common', label: '常用' },
+  { id: '单质', label: '单质' },
+  { id: '氧化物', label: '氧化物' },
+  { id: '酸', label: '酸' },
+  { id: '碱', label: '碱' },
+  { id: '盐', label: '盐' },
+  { id: '有机物', label: '有机物' },
+  { id: 'indicators', label: '指示剂' },
+]
+
+/** Filter reagents for the NB-style vertical category rail + compact phase pill row. */
+export function filterNbSpecies(
+  query: string,
+  category: NbReagentCategoryId = 'common',
+  phasePill: NbPhasePill = 'all',
+): CoreSpeciesSpec[] {
+  const q = query.trim()
+  let list: CoreSpeciesSpec[]
+  if (q) {
+    list = searchSpecies(q)
+  } else if (category === 'common') {
+    list = speciesByOrderedIds(NB_COMMON_REAGENT_IDS)
+  } else if (category === 'indicators') {
+    list = speciesByOrderedIds(NB_TESTING_REAGENT_IDS)
+  } else if (category === '有机物') {
+    list = [...ORGANIC_SPECIES]
+  } else {
+    list = searchSpecies('', { group: category })
+  }
+  return list.filter((spec) => matchesNbPhasePill(spec, phasePill))
+}
 
 export const ION_FILTERS: { value: string; label: string; count: number }[] = [
   { value: 'all', label: '全部离子', count: ALL_SPECIES.length },
@@ -177,7 +466,7 @@ export const ION_FILTERS: { value: string; label: string; count: number }[] = [
 ]
 
 export interface SpeciesFilter {
-  /** Phase chip: all / organic (44 organic + supporting reagents) / aq / l / s / g / org. */
+  /** Phase chip: all / organic / aq / l / s / g / org. */
   phase?: SpeciesPhaseFilter
   /** Group/类别 chip: 常用 / 有机物 / 单质 / 酸 / 碱 / 盐 / ... or 'all'. */
   group?: string
@@ -186,9 +475,8 @@ export interface SpeciesFilter {
 }
 
 /**
- * Filter reagents for the supply shelf. Text search always goes through core-sim searchSpecies
- * (Chinese name / alias / pinyin / initials / chemical formula / ion). It searches the full
- * 416-species v2 catalogue, not the legacy 313 subset.
+ * Filter reagents for the supply shelf. Text search always goes through searchSpecies
+ * (Chinese name / alias / pinyin / initials / chemical formula / ion) across the full catalog.
  */
 export function filterSpecies(query: string, filter: SpeciesFilter = {}): CoreSpeciesSpec[] {
   const phase = filter.phase ?? 'all'
@@ -200,7 +488,6 @@ export function filterSpecies(query: string, filter: SpeciesFilter = {}): CoreSp
   if (organicOnly && !q && !group && !ion) {
     list = [...ORGANIC_SPECIES]
   } else {
-    // searchSpecies already applies group + ion filters; text may be empty to list a group/ion slice.
     list = searchSpecies(q, { group, ion })
     if (organicOnly) list = list.filter((spec) => ORGANIC_SPECIES_IDS.has(spec.id))
   }
@@ -312,7 +599,6 @@ export function trimNumber(value: number, digits = 2): string {
   else if (abs >= 1) precision = digits
   else if (abs >= 0.001) precision = abs < 0.01 ? 4 : Math.max(digits, 3)
   else return value.toExponential(2)
-  // Strip trailing zeros only after a decimal point ("80" must stay "80", not "8").
   return value
     .toFixed(precision)
     .replace(/(\.\d*?)0+$/, '$1')
@@ -352,7 +638,7 @@ function speciesMeta(speciesId: string): { name: string; formula: string; colorH
 /**
  * Validate and convert the add-species form into AddSpeciesOptions in the units the
  * runtime expects:
- *  - solid: options.grams (runtime converts g -> mmol with molarMassOf; no grams field in WorldState)
+ *  - solid: options.grams (runtime converts g -> mmol with molarMassOf)
  *  - liquid (aq / l / org): options.volumeMl + concentrationM (mmol = c * V); pure water passes mL only
  *  - gas: options.mmol (mL converted at 24.45 mL/mmol)
  */
@@ -419,7 +705,6 @@ export function planAddSpecies(form: AddSpeciesForm, vessel?: WorldVessel | null
       warnings.push(`浓度高于常用储备液 ${formatConcentration(species.defaultConcentrationM)}，请确认配制浓度`)
     }
   } else {
-    // gas
     const unit = form.gasUnit ?? 'mmol'
     const raw = form.amount
     if (!Number.isFinite(raw) || raw <= 0) errors.push(unit === 'mL' ? '气体体积必须大于 0 mL' : '物质的量必须大于 0 mmol')
@@ -450,12 +735,11 @@ export function planAddSpecies(form: AddSpeciesForm, vessel?: WorldVessel | null
         : `${where}加入 ${meta.name} ${formatVolume(volumeMl ?? 0)} × ${formatConcentration(concentrationM ?? 0)} = ${formatMmol(mmol)}`
     } else preview = `${where}加入 ${meta.name} ${formatMmol(mmol)}（约 ${formatVolume(mmol * GAS_ML_PER_MMOL)}，25 °C）`
   }
-  // Only expose options when the plan is valid; callers must never dispatch a rejected plan.
   return { ok, mode, speciesId: form.speciesId, speciesName: meta.name, formula: meta.formula, errors, warnings, mmol, grams, volumeMl, concentrationM, options: ok ? options : {}, preview, limits }
 }
 
 // ---------------------------------------------------------------------------
-// Pour / transfer planning
+// Pour / transfer planning (liquids AND dry solids)
 // ---------------------------------------------------------------------------
 
 export type PourMode = 'pour' | 'transfer'
@@ -470,20 +754,39 @@ export interface PourPlan {
   mode: PourMode
   errors: string[]
   warnings: string[]
-  /** World pourCommand moves aqueous liquid first, then organic. */
-  phase: 'aqueous' | 'organic' | 'none'
+  /** Moves aqueous liquid first, then organic, or dry solids when no liquid is present. */
+  phase: 'aqueous' | 'organic' | 'solid' | 'none'
   phaseLabel: string
   availableMl: number
   freeMl: number
   maxMl: number
   volumeMl: number
+  /** True when transferring dry solids (grams/mmol). */
+  isSolid?: boolean
+  availableG?: number
+  availableMmol?: number
+  solidGrams?: number
+  solidMmol?: number
+  /** Value passed as volumeMl into pourCommand (for solids, maps 1..10 -> 10%..100%). */
+  commandVolumeMl?: number
 }
 
-/** Plan a volume-based pour/transfer between two vessels (see core-sim pourCommand). */
+export function transferableSolidTotals(vessel: Pick<WorldVessel, 'chem'>): { mmol: number; grams: number } {
+  let mmol = 0
+  let grams = 0
+  for (const solid of vessel.chem.solids) {
+    if (solid.coatingOn || !(solid.mmol > 1e-6)) continue
+    mmol += solid.mmol
+    grams += speciesMassG(solid.speciesId, solid.mmol)
+  }
+  return { mmol, grams }
+}
+
+/** Plan a liquid volume OR dry solid mass transfer between two vessels. */
 export function planPour(
   from: WorldVessel | null | undefined,
   to: WorldVessel | null | undefined,
-  volumeMl: number,
+  amount: number,
   mode: PourMode = 'pour',
 ): PourPlan {
   const errors: string[] = []
@@ -491,45 +794,105 @@ export function planPour(
   let phase: PourPlan['phase'] = 'none'
   let availableMl = 0
   let freeMl = 0
+  let isSolid = false
+  let availableG = 0
+  let availableMmol = 0
+  let solidGrams = 0
+  let solidMmol = 0
+  let commandVolumeMl = Number.isFinite(amount) && amount > 0 ? amount : 0
+
   if (!from) errors.push('请选择源容器')
   if (!to) errors.push('请选择目标容器')
   if (from && to && from.id === to.id) errors.push('源容器与目标容器不能是同一个容器')
   if (from) {
     if (isCracked(from)) errors.push(`${from.name} 已破损，无法倾倒`)
     if (from.key === 'long') errors.push('长颈漏斗仅用于加液，不能作为倾倒源')
-    if ((from.chem.aqueous?.volumeMl ?? 0) > 1e-9) {
+    const hasAq = (from.chem.aqueous?.volumeMl ?? 0) > 1e-9
+    const hasOrg = (from.chem.organic?.volumeMl ?? 0) > 1e-9
+    if (hasAq) {
       phase = 'aqueous'
       availableMl = from.chem.aqueous!.volumeMl
-    } else if ((from.chem.organic?.volumeMl ?? 0) > 1e-9) {
+    } else if (hasOrg) {
       phase = 'organic'
       availableMl = from.chem.organic!.volumeMl
     } else {
-      errors.push(`${from.name} 中没有可倾倒的液体`)
+      const solidTotals = transferableSolidTotals(from)
+      if (solidTotals.mmol > 1e-6) {
+        phase = 'solid'
+        isSolid = true
+        availableG = Math.max(0, solidTotals.grams)
+        availableMmol = Math.max(0, solidTotals.mmol)
+        availableMl = availableG
+      } else {
+        errors.push(`${from.name} 中没有可倾倒的液体或固体`)
+      }
     }
   }
   if (to) {
-    if (isCracked(to)) errors.push(`${to.name} 已破损，无法接收液体`)
+    if (isCracked(to)) errors.push(`${to.name} 已破损，无法接收`)
     if (to.key === 'long') {
       freeMl = Number.POSITIVE_INFINITY
       warnings.push('目标为长颈漏斗：液体将导入其连接的反应容器，需已形成液封')
+    } else if (isSolid) {
+      freeMl = Number.POSITIVE_INFINITY
     } else {
       freeMl = Math.max(0, to.capMl - liquidVolume(to))
     }
   }
-  if (!Number.isFinite(volumeMl) || volumeMl <= 0) errors.push('体积必须大于 0 mL')
-  if (from && availableMl > 0 && Number.isFinite(volumeMl) && volumeMl > availableMl + 1e-6) {
-    errors.push(`源容器可倾倒液体仅 ${formatVolume(availableMl)}`)
+  if (!Number.isFinite(amount) || amount <= 0) {
+    errors.push(isSolid ? '质量必须大于 0 g' : '体积必须大于 0 mL')
   }
-  if (to && Number.isFinite(freeMl) && Number.isFinite(volumeMl) && volumeMl > freeMl + 1e-6) {
-    errors.push(`目标容器剩余容量仅 ${formatVolume(freeMl)}`)
+  if (isSolid) {
+    if (from && availableG > 0 && Number.isFinite(amount) && amount > availableG + 1e-6) {
+      errors.push(`源容器可转移固体仅 ${trimNumber(availableG, 3)} g`)
+    }
+    if (from && availableG > 0 && Number.isFinite(amount) && amount > 0) {
+      const fraction = clampNumber(amount / availableG, 0.1, 1)
+      commandVolumeMl = Math.round(fraction * 10 * 100) / 100
+      solidGrams = availableG * fraction
+      solidMmol = availableMmol * fraction
+      if (Math.abs(solidGrams - amount) > Math.max(0.05, availableG * 0.02)) {
+        warnings.push(`按比例最少每次移出约 10%（实际约 ${trimNumber(solidGrams, 3)} g / ${trimNumber(solidMmol, 2)} mmol）`)
+      }
+    }
+  } else {
+    if (from && availableMl > 0 && Number.isFinite(amount) && amount > availableMl + 1e-6) {
+      errors.push(`源容器可倾倒液体仅 ${formatVolume(availableMl)}`)
+    }
+    if (to && Number.isFinite(freeMl) && Number.isFinite(amount) && amount > freeMl + 1e-6) {
+      errors.push(`目标容器剩余容量仅 ${formatVolume(freeMl)}`)
+    }
   }
   if (from && to && from.chem.aqueous && from.chem.organic && (from.chem.aqueous.volumeMl ?? 0) > 1e-9 && (from.chem.organic.volumeMl ?? 0) > 1e-9) {
-    warnings.push('源容器同时含水和有机相：倾倒优先移出水相（下层）；有机相请在检查器使用“放出有机相”')
+    let orgDensity = from.chem.organic.density
+    if (!Number.isFinite(orgDensity) || orgDensity <= 0) {
+      const primaryOrg = Object.entries(from.chem.organic.species).sort((a, b) => b[1] - a[1])[0]?.[0]
+      orgDensity = primaryOrg ? organicDensityOf(primaryOrg) : 0.9
+    }
+    const aqDensity = Number.isFinite(from.chem.aqueous.density) && from.chem.aqueous.density > 0 ? from.chem.aqueous.density : 1
+    const orderNote = orgDensity > aqDensity ? '当前有机相密度较大位于下层' : '当前水相位于下层'
+    warnings.push(`源容器同时含水和有机相（${orderNote}）：倾倒默认移出水相，精准分层请使用检查器的分液放液按钮`)
   }
-  const maxMl = Number.isFinite(freeMl) ? Math.max(0, Math.min(availableMl, freeMl)) : availableMl
-  const phaseLabel = phase === 'aqueous' ? '水相' : phase === 'organic' ? '有机相' : '无液体'
-  const volume = Number.isFinite(volumeMl) && volumeMl > 0 ? volumeMl : 0
-  return { ok: errors.length === 0, mode, errors, warnings, phase, phaseLabel, availableMl, freeMl, maxMl, volumeMl: volume }
+  const maxMl = isSolid
+    ? availableG
+    : Number.isFinite(freeMl)
+      ? Math.max(0, Math.min(availableMl, freeMl))
+      : availableMl
+  const phaseLabel = phase === 'aqueous' ? '水相' : phase === 'organic' ? '有机相' : phase === 'solid' ? '固体' : '无液体'
+  const volume = Number.isFinite(amount) && amount > 0 ? amount : 0
+  return {
+    ok: errors.length === 0,
+    mode,
+    errors,
+    warnings,
+    phase,
+    phaseLabel,
+    availableMl,
+    freeMl,
+    maxMl,
+    volumeMl: volume,
+    ...(isSolid ? { isSolid: true, availableG, availableMmol, solidGrams, solidMmol, commandVolumeMl } : {}),
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -820,20 +1183,254 @@ export function nudgeTargets(
 
 export const BATCH_NUDGE_STEP = 20
 
-/** Default volume suggestion for the transfer dialog: half of the transferable liquid, capped at 50 mL. */
+/** Default amount suggestion for the transfer dialog (mL for liquids, g for solid-only vessels). */
 export function defaultTransferVolume(from: WorldVessel | null | undefined, to?: WorldVessel | null): number {
   if (!from) return 10
-  const available = (from.chem.aqueous?.volumeMl ?? 0) > 1e-9 ? from.chem.aqueous!.volumeMl : from.chem.organic?.volumeMl ?? 0
-  const free = to ? Math.max(0, to.capMl - liquidVolume(to)) : available
-  const max = Math.max(0, Math.min(available, free))
-  if (max <= 0) return 0
-  const half = Math.round((max / 2) * 10) / 10
-  return Math.min(50, half)
+  const hasAq = (from.chem.aqueous?.volumeMl ?? 0) > 1e-9
+  const hasOrg = (from.chem.organic?.volumeMl ?? 0) > 1e-9
+  if (hasAq || hasOrg) {
+    const available = hasAq ? from.chem.aqueous!.volumeMl : from.chem.organic!.volumeMl
+    const free = to ? Math.max(0, to.capMl - liquidVolume(to)) : available
+    const max = Math.max(0, Math.min(available, free))
+    if (max <= 0) return 0
+    const half = Math.round((max / 2) * 10) / 10
+    return Math.min(50, half)
+  }
+  const solids = transferableSolidTotals(from)
+  if (solids.grams > 0) {
+    return Math.round((solids.grams / 2) * 100) / 100
+  }
+  return 0
 }
 
 /** Text for the empty inspector log / hint strip. */
 export function emptyInspectorHint(vesselCount: number): string {
   return vesselCount > 0
     ? '在实验台点选一个容器查看相态、传感器读数与操作；按住 Shift 多选可批量删除或移动。'
-    : '实验台还没有器材。请从左侧器材库点击烧杯、试管等器材开始实验。'
+    : '实验台还没有器材。请从器材栏点击或拖入烧杯、试管等器材开始实验。'
 }
+
+// ---------------------------------------------------------------------------
+// NB quick-assembly apparatus kits (convenient multi-apparatus bench setups)
+// ---------------------------------------------------------------------------
+
+export type NbQuickKitId = 'titration' | 'heating' | 'gas-gen' | 'extraction' | 'filtration'
+export type NbQuickKitCategory = 'all' | 'titration' | 'heating' | 'gas' | 'separation'
+
+export interface NbQuickKit {
+  id: NbQuickKitId
+  name: string
+  category: Exclude<NbQuickKitCategory, 'all'>
+  items: string
+  detail: string
+  vesselCount: number
+}
+
+export const NB_KIT_CATEGORIES: { id: NbQuickKitCategory; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'titration', label: '滴定' },
+  { id: 'heating', label: '加热' },
+  { id: 'gas', label: '制气' },
+  { id: 'separation', label: '分离' },
+]
+
+export const NB_QUICK_KITS: NbQuickKit[] = [
+  {
+    id: 'titration',
+    name: '酸碱滴定套组',
+    category: 'titration',
+    items: '铁架台 + 滴定管夹 + 酸式滴定管 + 锥形瓶',
+    detail: '预装 50 mL 0.1M HCl、25 mL 0.1M NaOH、酚酞与 pH 探头',
+    vesselCount: 4,
+  },
+  {
+    id: 'heating',
+    name: '酒精灯加热套组',
+    category: 'heating',
+    items: '酒精灯 + 三脚架 + 陶土网 + 烧杯',
+    detail: '垂直对准叠放固定，预装 80 mL 蒸馏水即可点火加热',
+    vesselCount: 4,
+  },
+  {
+    id: 'gas-gen',
+    name: '固液制气套组',
+    category: 'gas',
+    items: '启普发生器 + 集气瓶 + 导气管',
+    detail: '标准气密导气连接，加入块状固体与稀酸即可制气收集',
+    vesselCount: 2,
+  },
+  {
+    id: 'extraction',
+    name: '萃取分液套组',
+    category: 'separation',
+    items: '铁架台 + 铁圈 + 分液漏斗 + 烧杯',
+    detail: '预装 30 mL 碘水与 15 mL CCl₄，可直接振荡萃取分液',
+    vesselCount: 4,
+  },
+  {
+    id: 'filtration',
+    name: '过滤分离套组',
+    category: 'separation',
+    items: '铁架台 + 铁圈 + 漏斗 + 滤纸 + 玻璃棒 + 烧杯',
+    detail: '符合“一贴二低三靠”几何对齐，放入混浊液即可过滤',
+    vesselCount: 6,
+  },
+]
+
+export function filterNbKits(query: string, category: NbQuickKitCategory = 'all'): NbQuickKit[] {
+  const q = query.trim().toLowerCase()
+  return NB_QUICK_KITS.filter((kit) => {
+    if (!q && category !== 'all' && kit.category !== category) return false
+    if (!q) return true
+    return `${kit.name} ${kit.items} ${kit.detail}`.toLowerCase().includes(q)
+  })
+}
+
+export interface QuickKitEdgeInput {
+  id?: string
+  kind: 'mount' | 'liquid-drop' | 'gas-tube'
+  from: { vesselId: number; portId: string }
+  to: { vesselId: number; portId: string }
+  sealed: boolean
+}
+
+export interface QuickKitApi {
+  addVessel: (key: string, x?: number, y?: number) => number | null
+  connect: (edge: QuickKitEdgeInput) => boolean
+  addSpecies: (vesselId: number, speciesId: string, opts?: AddSpeciesOptions) => boolean
+  addIndicator: (vesselId: number, indicator: string, mmol?: number) => boolean
+  dispatch: (command: { type: 'set-sensor'; vesselId: number; kind: string; active: boolean }, opts?: { select?: number; silent?: boolean }) => boolean
+}
+
+export interface QuickKitResult {
+  ok: boolean
+  kit: NbQuickKit
+  vesselIds: number[]
+  connected: number
+}
+
+/**
+ * Place one of the 5 NB quick-assembly apparatus kits cleanly on the bench.
+ * All coordinates are centered around `origin` and snapped using core-sim port IDs.
+ */
+export function placeQuickKit(
+  kitId: NbQuickKitId,
+  api: QuickKitApi,
+  origin: { x: number; y: number } = { x: 0, y: 196 },
+): QuickKitResult | null {
+  const kit = NB_QUICK_KITS.find((entry) => entry.id === kitId)
+  if (!kit) return null
+
+  const cx = Math.round(clampNumber(origin.x, -260, 260))
+  const by = Math.round(clampNumber(origin.y, 140, 240))
+  const vesselIds: number[] = []
+  let connected = 0
+
+  const place = (key: string, x: number, y: number): number | null => {
+    const id = api.addVessel(key, Math.round(x), Math.round(y))
+    if (id !== null) vesselIds.push(id)
+    return id
+  }
+
+  const link = (
+    kind: QuickKitEdgeInput['kind'],
+    fromId: number | null,
+    fromPort: string,
+    toId: number | null,
+    toPort: string,
+  ) => {
+    if (fromId === null || toId === null) return
+    if (
+      api.connect({
+        kind,
+        from: { vesselId: fromId, portId: fromPort },
+        to: { vesselId: toId, portId: toPort },
+        sealed: false,
+      })
+    ) {
+      connected += 1
+    }
+  }
+
+  switch (kitId) {
+    case 'titration': {
+      const stand = place('stand', cx - 34, by)
+      const clamp = place('buretClamp', cx - 10, by - 118)
+      const buret = place('buret', cx + 22, by - 96)
+      const flask = place('flask', cx + 22, by)
+
+      link('mount', stand, 'rod', clamp, 'grip')
+      link('mount', clamp, 'arm', buret, 'mouth')
+      link('liquid-drop', buret, 'tip', flask, 'mouth')
+
+      if (buret !== null) {
+        api.addSpecies(buret, 'HCl', { volumeMl: 50, concentrationM: 0.1 })
+      }
+      if (flask !== null) {
+        api.addSpecies(flask, 'NaOH', { volumeMl: 25, concentrationM: 0.1 })
+        api.addIndicator(flask, 'phenol', 1)
+        api.dispatch({ type: 'set-sensor', vesselId: flask, kind: 'ph', active: true }, { select: flask })
+      }
+      break
+    }
+
+    case 'heating': {
+      const tripod = place('tripod', cx, by - 10)
+      const lamp = place('lamp', cx, by + 6)
+      const mesh = place('mesh', cx, by - 66)
+      const beaker = place('beaker', cx, by - 78)
+
+      link('mount', lamp, 'top', tripod, 'top')
+      link('mount', mesh, 'top', tripod, 'top')
+      link('mount', beaker, 'mouth', mesh, 'top')
+
+      if (beaker !== null) {
+        api.addSpecies(beaker, 'H2O', { volumeMl: 80 })
+      }
+      break
+    }
+
+    case 'gas-gen': {
+      const kipp = place('kipp', cx - 78, by)
+      const jar = place('jar', cx + 82, by)
+
+      link('gas-tube', kipp, 'sidearm', jar, 'mouth')
+      break
+    }
+
+    case 'extraction': {
+      const stand = place('stand', cx - 34, by)
+      const ring = place('ring', cx - 4, by - 104)
+      const sep = place('sep', cx + 20, by - 94)
+      const beaker = place('beaker', cx + 20, by)
+
+      link('mount', stand, 'rod', ring, 'base')
+      link('mount', ring, 'rod', sep, 'mouth')
+      link('liquid-drop', sep, 'stem', beaker, 'mouth')
+
+      if (sep !== null) {
+        api.addSpecies(sep, 'I2:aq', { volumeMl: 30, concentrationM: defaultConcentrationOf('I2:aq') })
+        api.addSpecies(sep, 'CCl4', { volumeMl: 15, concentrationM: defaultConcentrationOf('CCl4') })
+      }
+      break
+    }
+
+    case 'filtration': {
+      const stand = place('stand', cx - 36, by)
+      const ring = place('ring', cx - 4, by - 94)
+      const funnel = place('funnel', cx + 20, by - 84)
+      const paper = place('paper', cx + 20, by - 118)
+      place('rod', cx + 52, by - 134)
+      const beaker = place('beaker', cx + 20, by)
+
+      link('mount', stand, 'rod', ring, 'base')
+      link('mount', ring, 'rod', funnel, 'stem')
+      link('mount', paper, 'center', funnel, 'mouth')
+      link('mount', funnel, 'stem', beaker, 'mouth')
+      break
+    }
+  }
+
+  return { ok: vesselIds.length === kit.vesselCount, kit, vesselIds, connected }
+}
+

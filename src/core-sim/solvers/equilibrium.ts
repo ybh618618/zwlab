@@ -486,7 +486,7 @@ export function precipitate(vessel: VesselChemState, tempC = vessel.temperatureC
   const aq = vessel.aqueous
   if (!aq || aq.volumeMl <= 0) return events
   if (Object.keys(ionInventory(aq)).length === 0) return events
-  const volumeL = aq.volumeMl / 1000
+  const volumeMl = aq.volumeMl
   for (let pass = 0; pass < 12; pass++) {
     const free = freeIonConcentrations(vessel, tempC)
     let best: { entry: KspEntry; ratio: number } | undefined
@@ -517,14 +517,14 @@ export function precipitate(vessel: VesselChemState, tempC = vessel.temperatureC
     if (!(maxX > 1e-12) || !Number.isFinite(maxX)) break
     const fractions: Record<string, number> = {}
     for (const [ion, nu] of Object.entries(entry.ions)) {
-      const totalC = (inv[ion] ?? 0) / volumeL
+      const totalC = (inv[ion] ?? 0) / volumeMl
       fractions[ion] = totalC > 1e-12 ? Math.min(1, (free[ion] ?? 0) / totalC) : 1
       void nu
     }
     const qAfter = (x: number) => {
       let q = 1
       for (const [ion, nu] of Object.entries(entry.ions)) {
-        const c = Math.max(0, (free[ion] ?? 0) - (fractions[ion] ?? 1) * (x / volumeL))
+        const c = Math.max(0, (free[ion] ?? 0) - (fractions[ion] ?? 1) * (x / volumeMl))
         if (!(c > 0)) return 0
         q *= Math.pow(c, nu)
       }
@@ -568,7 +568,10 @@ interface AcidStoichiometry {
   gas?: { id: string; perUnit: number }
 }
 
+const ACID_INSOLUBLE_SULFIDES = new Set(['CuS', 'Ag2S', 'HgS', 'PbS', 'Cu2S'])
+
 function acidStoichiometry(entry: KspEntry): AcidStoichiometry | undefined {
+  if (ACID_INSOLUBLE_SULFIDES.has(entry.species)) return undefined
   let h = 0
   const cations: Record<string, number> = {}
   let gas: AcidStoichiometry['gas']
@@ -592,6 +595,14 @@ function acidStoichiometry(entry: KspEntry): AcidStoichiometry | undefined {
   if (h <= 0 || Object.keys(cations).length === 0) return undefined
   return { hPerUnit: h, cations, gas }
 }
+
+const STRONG_BASE_OH: Array<{ id: string; ohPerUnit: number }> = [
+  { id: 'NaOH', ohPerUnit: 1 },
+  { id: 'KOH', ohPerUnit: 1 },
+  { id: 'LiOH', ohPerUnit: 1 },
+  { id: 'Ba(OH)2', ohPerUnit: 2 },
+  { id: 'Ca(OH)2', ohPerUnit: 2 },
+]
 
 function amphotericProduct(speciesId: string): { product: string; basePerUnit: number } | undefined {
   const amp = AMPHOTERIC[speciesId]
@@ -644,18 +655,27 @@ export function dissolvePrecipitates(vessel: VesselChemState): SimEvent[] {
       break
     }
     if (acted) continue
-    // 2. Amphoteric hydroxide dissolution in strong base
-    const naoh = aq.species['NaOH'] ?? 0
-    if (naoh > 1e-9) {
+    // 2. Amphoteric hydroxide dissolution in any strong base (NaOH, KOH, LiOH, Ba(OH)2, Ca(OH)2)
+    const totalOh = STRONG_BASE_OH.reduce((sum, b) => sum + (aq.species[b.id] ?? 0) * b.ohPerUnit, 0)
+    if (totalOh > 1e-9) {
       for (const speciesId of Object.keys(AMPHOTERIC)) {
         const solid = vessel.solids.find((s) => s.speciesId === speciesId && s.mmol > 1e-9)
         if (!solid) continue
         const info = amphotericProduct(speciesId)
         if (!info) continue
-        const x = Math.min(solid.mmol, naoh / info.basePerUnit)
+        const x = Math.min(solid.mmol, totalOh / info.basePerUnit)
         if (!(x > 1e-9)) continue
-        aq.species['NaOH'] = Math.max(0, naoh - x * info.basePerUnit)
-        if (aq.species['NaOH'] <= 1e-12) delete aq.species['NaOH']
+        let needOh = x * info.basePerUnit
+        for (const base of STRONG_BASE_OH) {
+          if (needOh <= 1e-12) break
+          const have = aq.species[base.id] ?? 0
+          if (have <= 0) continue
+          const usedUnits = Math.min(have, needOh / base.ohPerUnit)
+          const left = have - usedUnits
+          if (left <= 1e-12) delete aq.species[base.id]
+          else aq.species[base.id] = left
+          needOh -= usedUnits * base.ohPerUnit
+        }
         aq.species[info.product] = (aq.species[info.product] ?? 0) + x
         solid.mmol -= x
         cleanupSolids(vessel)

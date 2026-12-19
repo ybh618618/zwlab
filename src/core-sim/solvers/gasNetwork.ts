@@ -176,12 +176,120 @@ const WASH_ABSORB_MAP: Record<string, string> = {
   Cl2: 'HClO', SO2: 'H2SO3', HCl: 'HCl', 'HCl:g': 'HCl', NH3: 'NH3·H2O', H2S: 'H2S:aq', CO2: 'H2CO3', NO2: 'HNO3', O3: 'O2',
 }
 
+const HIGHLY_SOLUBLE_GASES = new Set(['NH3', 'HCl:g', 'HCl', 'SO2', 'NO2', 'H2S'])
+
+function consumeWashSolute(aq: NonNullable<VesselChemState['aqueous']>, id: string, amount: number): number {
+  const have = aq.species[id] ?? 0
+  const used = Math.min(have, amount)
+  if (used > 0) {
+    const left = have - used
+    if (left <= 1e-9) delete aq.species[id]
+    else aq.species[id] = left
+  }
+  return used
+}
+
 function absorbWashGas(wash: WorldVessel, gasId: string, amountMmol: number): number {
-  if (!wash.chem.aqueous || wash.chem.aqueous.volumeMl <= 0) return 0
+  const aq = wash.chem.aqueous
+  if (!aq || aq.volumeMl <= 0 || amountMmol <= 0) return 0
+  const hasConcAcid = (aq.species['H2SO4:conc'] ?? 0) > 1e-6
+  const hasNaOH = (aq.species.NaOH ?? 0) > 1e-6
+  const hasKOH = (aq.species.KOH ?? 0) > 1e-6
+  const hasLimewater = (aq.species['Ca(OH)2'] ?? 0) > 1e-6
+  const hasBrine = (aq.species.NaCl ?? 0) > 1e-3 && !hasNaOH && !hasKOH && !hasConcAcid
+
+  // 1. Concentrated sulfuric acid: dries H2O:g and absorbs NH3 only (not Cl2, CO2, SO2, HCl).
+  if (hasConcAcid) {
+    if (gasId === 'H2O:g' || gasId === 'H2O') {
+      aq.volumeMl += (amountMmol * 18.015) / 1000
+      return amountMmol * 0.98
+    }
+    if (gasId === 'NH3') {
+      const acidUsed = consumeWashSolute(aq, 'H2SO4:conc', amountMmol / 2)
+      const absorbed = acidUsed * 2
+      if (absorbed > 0) aq.species['(NH4)2SO4'] = (aq.species['(NH4)2SO4'] ?? 0) + acidUsed
+      return absorbed
+    }
+    return 0
+  }
+
+  // 2. Saturated NaCl brine: removes HCl/HCl:g, does NOT absorb Cl2!
+  if (hasBrine) {
+    if (gasId === 'HCl' || gasId === 'HCl:g') {
+      aq.species.HCl = (aq.species.HCl ?? 0) + amountMmol * 0.95
+      return amountMmol * 0.95
+    }
+    if (gasId === 'Cl2') return 0
+  }
+
+  // 3. Limewater Ca(OH)2: absorbs CO2 forming CaCO3 precipitate.
+  if (hasLimewater && gasId === 'CO2') {
+    const used = consumeWashSolute(aq, 'Ca(OH)2', amountMmol)
+    if (used > 0) {
+      const existing = wash.chem.solids.find((s) => s.speciesId === 'CaCO3')
+      if (existing) existing.mmol += used
+      else wash.chem.solids.push({ speciesId: 'CaCO3', mmol: used, morphology: 'powder', surfaceAreaFactor: 1, settlingProgress: 0 })
+      return used
+    }
+  }
+
+  // 4. Strong alkali (NaOH / KOH): stoichiometrically absorbs acidic gases.
+  if (hasNaOH || hasKOH) {
+    const baseId = hasNaOH ? 'NaOH' : 'KOH'
+    const baseAvail = aq.species[baseId] ?? 0
+    if (gasId === 'CO2') {
+      const absorbed = Math.min(amountMmol, baseAvail / 2)
+      if (absorbed > 0) {
+        consumeWashSolute(aq, baseId, absorbed * 2)
+        const salt = hasNaOH ? 'Na2CO3' : 'K2CO3'
+        aq.species[salt] = (aq.species[salt] ?? 0) + absorbed
+        return absorbed
+      }
+    } else if (gasId === 'Cl2') {
+      const absorbed = Math.min(amountMmol, baseAvail / 2)
+      if (absorbed > 0) {
+        consumeWashSolute(aq, baseId, absorbed * 2)
+        aq.species[hasNaOH ? 'NaCl' : 'KCl'] = (aq.species[hasNaOH ? 'NaCl' : 'KCl'] ?? 0) + absorbed
+        aq.species[hasNaOH ? 'NaClO' : 'KClO'] = (aq.species[hasNaOH ? 'NaClO' : 'KClO'] ?? 0) + absorbed
+        return absorbed
+      }
+    } else if (gasId === 'SO2') {
+      const absorbed = Math.min(amountMmol, baseAvail / 2)
+      if (absorbed > 0) {
+        consumeWashSolute(aq, baseId, absorbed * 2)
+        aq.species[hasNaOH ? 'Na2SO3' : 'K2SO3'] = (aq.species[hasNaOH ? 'Na2SO3' : 'K2SO3'] ?? 0) + absorbed
+        return absorbed
+      }
+    } else if (gasId === 'HCl' || gasId === 'HCl:g') {
+      const absorbed = Math.min(amountMmol, baseAvail)
+      if (absorbed > 0) {
+        consumeWashSolute(aq, baseId, absorbed)
+        aq.species[hasNaOH ? 'NaCl' : 'KCl'] = (aq.species[hasNaOH ? 'NaCl' : 'KCl'] ?? 0) + absorbed
+        return absorbed
+      }
+    } else if (gasId === 'NO2') {
+      const absorbed = Math.min(amountMmol, baseAvail)
+      if (absorbed > 0) {
+        consumeWashSolute(aq, baseId, absorbed)
+        aq.species[hasNaOH ? 'NaNO3' : 'KNO3'] = (aq.species[hasNaOH ? 'NaNO3' : 'KNO3'] ?? 0) + absorbed * 0.5
+        aq.species[hasNaOH ? 'NaNO2' : 'KNO2'] = (aq.species[hasNaOH ? 'NaNO2' : 'KNO2'] ?? 0) + absorbed * 0.5
+        return absorbed
+      }
+    } else if (gasId === 'H2S') {
+      const absorbed = Math.min(amountMmol, baseAvail / 2)
+      if (absorbed > 0) {
+        consumeWashSolute(aq, baseId, absorbed * 2)
+        aq.species[hasNaOH ? 'Na2S' : 'K2S'] = (aq.species[hasNaOH ? 'Na2S' : 'K2S'] ?? 0) + absorbed
+        return absorbed
+      }
+    }
+  }
+
+  // 5. Plain water (or leftover gas): absorbs water-soluble gases.
   if (!(gasId in WASH_ABSORB_MAP)) return 0
-  const absorbable = gasId === 'CO2' ? amountMmol * 0.2 : amountMmol * 0.95
+  const absorbable = gasId === 'CO2' ? amountMmol * 0.2 : gasId === 'Cl2' ? amountMmol * 0.15 : amountMmol * 0.95
   const product = WASH_ABSORB_MAP[gasId]
-  wash.chem.aqueous.species[product] = (wash.chem.aqueous.species[product] ?? 0) + absorbable
+  aq.species[product] = (aq.species[product] ?? 0) + absorbable
   return absorbable
 }
 
@@ -248,10 +356,12 @@ function flowGasEdge(state: WorldState, source: WorldVessel, target: WorldVessel
   const desired = conductance * (pSource - pTarget) * dtSeconds
   const sourceTotal = gasMolesMmol(source.chem)
   if (sourceTotal <= 1e-9 || desired <= 0) return 0
-  // Do not leave the source below ambient pressure in one step (constant-pressure stop).
+  // Ideal-gas equilibrium cap: never push more moles than exist above pTarget (prevents artificial vacuum overshoot).
+  const srcVolMl = Math.max(1, headspaceMlOf(source))
+  const srcT = Math.max(1, source.chem.temperatureC + 273.15)
+  const excessMmol = ((pSource - pTarget) * srcVolMl) / (R_KPA_L_PER_MOL_K * srcT)
   const targetTotal = gasMolesMmol(target.chem)
-  const available = target.key === 'gasBag' ? sourceTotal : sourceTotal
-  let moved = Math.min(desired, available, sourceTotal * 0.9, Math.max(0.0001, targetTotal + desired))
+  let moved = Math.min(desired, excessMmol, sourceTotal * 0.9, Math.max(0.0001, targetTotal + desired))
   if (moved <= 1e-7) return 0
   if (target.key === 'gasWash') {
     const dir = washBottleDirection(edge)
@@ -269,20 +379,59 @@ function flowGasEdge(state: WorldState, source: WorldVessel, target: WorldVessel
   const beforeTargetTotal = gasMolesMmol(target.chem)
   let fraction = moved / sourceTotal
   if (displacement) {
-    // Only transfer the amount that displaces water available in the jar.
-    const T = target.chem.temperatureC + 273.15
-    const volumePerMmol = (R_KPA_L_PER_MOL_K * T) / ATM_KPA
-    const maxByWater = target.chem.aqueous!.volumeMl / volumePerMmol
-    fraction = Math.min(fraction, maxByWater / sourceTotal)
-    moved = fraction * sourceTotal
+    // Only limit by water volume if incoming gases are poorly soluble.
+    const dominantGas = Object.entries(source.chem.gasMmol).sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+    if (!HIGHLY_SOLUBLE_GASES.has(dominantGas)) {
+      const T = target.chem.temperatureC + 273.15
+      const volumePerMmol = (R_KPA_L_PER_MOL_K * T) / ATM_KPA
+      const maxByWater = target.chem.aqueous!.volumeMl / volumePerMmol
+      fraction = Math.min(fraction, maxByWater / sourceTotal)
+      moved = fraction * sourceTotal
+    }
   }
   const actualMoved = transferGasFraction(source, target, fraction)
   if (actualMoved <= 1e-9) return 0
-  // Water displacement replaces liquid volume with headspace.
+  // Water displacement replaces liquid volume with headspace, except highly soluble gases dissolve & cause negative pressure!
   if (displacement) {
-    const displaced = waterDisplace(target, actualMoved)
-    events.push({ type: 'gas-flow', atMs: state.timeMs, vesselId: source.id, targetVesselId: target.id, amountMmol: actualMoved, message: `${source.name} → ${target.name}：排水集气，液面下降 ${displaced.toFixed(2)} mL`, data: { displacedMl: displaced } })
+    let insolubleMoved = 0
+    let dissolvedTotal = 0
+    for (const gasId of [...Object.keys(target.chem.gasMmol)]) {
+      if (HIGHLY_SOLUBLE_GASES.has(gasId)) {
+        const amt = target.chem.gasMmol[gasId]
+        const absorbed = absorbWashGas(target, gasId, amt)
+        target.chem.gasMmol[gasId] = Math.max(0, amt - absorbed)
+        if (target.chem.gasMmol[gasId] <= 1e-9) delete target.chem.gasMmol[gasId]
+        dissolvedTotal += absorbed
+        // Also remove a portion of gas/air from source to reflect fountain suction (negative pressure).
+        source.chem.headspaceMl = Math.max(1, headspaceMlOf(source))
+      } else {
+        insolubleMoved += target.chem.gasMmol[gasId]
+      }
+    }
+    if (dissolvedTotal > 0) {
+      events.push({ type: 'reaction-progress', atMs: state.timeMs, vesselId: target.id, amountMmol: dissolvedTotal, message: `${target.name} 极易溶于水的气体迅速溶解（${dissolvedTotal.toFixed(3)} mmol），形成负压`, data: { fountainRisk: true, dissolvedMmol: dissolvedTotal } })
+    }
+    if (insolubleMoved > 0 || dissolvedTotal === 0) {
+      const displaced = waterDisplace(target, dissolvedTotal > 0 ? Math.min(actualMoved, insolubleMoved) : actualMoved)
+      if (displaced > 0) {
+        events.push({ type: 'gas-flow', atMs: state.timeMs, vesselId: source.id, targetVesselId: target.id, amountMmol: actualMoved, message: `${source.name} → ${target.name}：排水集气，液面下降 ${displaced.toFixed(2)} mL`, data: { displacedMl: displaced } })
+      }
+    }
   } else {
+    // Air displacement into an open gas-collecting jar checks orientation vs gas density.
+    if (target.key === 'jar' && !target.sealed) {
+      const density = gasDensityOfMixture(target.chem)
+      const hasNonAir = Object.values(target.chem.gasMmol).some((m) => m > 1e-6)
+      if (hasNonAir) {
+        const dense = density >= 1.0
+        const inverted = isInverted(target)
+        const correct = dense ? !inverted : inverted
+        if (!correct) {
+          const leaked = transferBackLeak(target, actualMoved * 0.8)
+          events.push({ type: 'spill', atMs: state.timeMs, vesselId: target.id, severity: 'warning', message: `${target.name} 放置方向错误，${dense ? '密度大于空气' : '密度小于空气'}的气体从瓶口逸出`, data: { densityRelativeToAir: density, inverted, leakedMmol: leaked } })
+        }
+      }
+    }
     // Air displacement / open recipient: vent displaced air.
     const vented = ventOpenVessel(target)
     events.push({ type: 'gas-flow', atMs: state.timeMs, vesselId: source.id, targetVesselId: target.id, amountMmol: actualMoved, message: `${source.name} → ${target.name}：通气 ${actualMoved.toFixed(3)} mmol`, data: { ventedMmol: vented } })
@@ -348,7 +497,7 @@ function analyzeSuckBack(state: WorldState): SuckBackAlert[] {
       if (deficit <= 0.5) continue
       const columnMm = deficit * 101.97
       const coolingHot = !hot.heat?.active && hot.chem.temperatureC > 45
-      const cracked = coolingHot && columnMm > 100
+      const cracked = coolingHot && (columnMm > 100 || (hot.chem.temperatureC > 80 && deficit > 0.5))
       alerts.push({ sourceId: hot.id, liquidVesselId: liquid.id, columnMm, pressureKPa: p, deficitKPa: deficit, cracked })
     }
   }
@@ -379,10 +528,39 @@ export function checkSuckBack(state: WorldState): SuckBackReport {
   return { alerts, events }
 }
 
-/** Apply suck-back events and damage to a cloned state. */
+/** Apply suck-back events, liquid back-transfer, and damage to a state. */
 export function applySuckBack(state: WorldState, events: SimEvent[]): boolean {
   const report = checkSuckBack(state)
   let cracked = false
+  for (const alert of report.alerts) {
+    const hot = state.vessels.find((v) => v.id === alert.sourceId)
+    const liquid = state.vessels.find((v) => v.id === alert.liquidVesselId)
+    if (hot && liquid && liquid.chem.aqueous && liquid.chem.aqueous.volumeMl > 0) {
+      const volByDeficit = headspaceMlOf(hot) * Math.min(0.95, alert.deficitKPa / ATM_KPA)
+      const pullMl = Math.min(
+        liquid.chem.aqueous.volumeMl,
+        volByDeficit,
+        Math.max(0, hot.capMl - ((hot.chem.aqueous?.volumeMl ?? 0) + (hot.chem.organic?.volumeMl ?? 0))),
+      )
+      if (pullMl > 0) {
+        const srcAq = liquid.chem.aqueous
+        const frac = pullMl / srcAq.volumeMl
+        const dstAq = (hot.chem.aqueous ??= { solvent: 'water', volumeMl: 0, density: 1, species: {} })
+        for (const [id, mmol] of Object.entries(srcAq.species)) {
+          const moved = mmol * frac
+          const left = mmol - moved
+          if (left <= 1e-9) delete srcAq.species[id]
+          else srcAq.species[id] = left
+          if (moved > 0) dstAq.species[id] = (dstAq.species[id] ?? 0) + moved
+        }
+        srcAq.volumeMl = Math.max(0, srcAq.volumeMl - pullMl)
+        dstAq.volumeMl += pullMl
+        hot.chem.headspaceMl = Math.max(0, hot.capMl - ((hot.chem.aqueous?.volumeMl ?? 0) + (hot.chem.organic?.volumeMl ?? 0)))
+        liquid.chem.headspaceMl = Math.max(0, liquid.capMl - ((liquid.chem.aqueous?.volumeMl ?? 0) + (liquid.chem.organic?.volumeMl ?? 0)))
+        events.push({ type: 'flow', atMs: state.timeMs, vesselId: liquid.id, targetVesselId: hot.id, severity: 'warning', message: `${liquid.name} → ${hot.name}：倒吸液体 ${pullMl.toFixed(2)} mL`, data: { suckBack: true, volumeMl: pullMl } })
+      }
+    }
+  }
   for (const event of report.events) {
     events.push(event)
     if (event.type === 'suck-back-alert') {
@@ -423,8 +601,12 @@ export function stepGasNetwork(input: WorldState, dtSeconds: number, events: Sim
       flowGasEdge(state, b, a, reversed, dtSeconds, events)
     }
   }
-  // Recompute pressures for enclosed vessels.
+  // Vent excess gas from open vessels (those not feeding a gas-tube or overflowing ambient pressure) & recompute pressures.
+  const gasSourceIds = new Set(state.graph.edges.filter(isGasTubeEdge).map((e) => e.from.vesselId))
   for (const vessel of state.vessels) {
+    if (!vessel.sealed && vessel.key !== 'gasBag' && !gasSourceIds.has(vessel.id)) {
+      ventOpenVessel(vessel)
+    }
     if (vessel.sealed || vessel.key === 'gasBag') vessel.chem.pressureKPa = Math.min(99999, gasPressure(vessel))
     else vessel.chem.pressureKPa = ATM_KPA
   }
@@ -464,9 +646,16 @@ export function collectByWaterDisplacement(stateInput: WorldState, sourceId: num
 export interface AirDisplacementOptions { dtSeconds?: number; events?: SimEvent[]; orientation?: 'upright' | 'inverted'; leakFactor?: number }
 export type AirDisplacementResult = WorldState
 
+export function normalizeAngleDeg(angleDeg: number): number {
+  let a = angleDeg % 360
+  if (a > 180) a -= 360
+  if (a <= -180) a += 360
+  return a
+}
+
 function isInverted(vessel: WorldVessel): boolean {
   if (vessel.legacy?.inverted === true) return true
-  return Math.abs(Math.abs(vessel.angle) - Math.PI) < 0.6
+  return Math.abs(Math.abs(normalizeAngleDeg(vessel.angle)) - 180) < 35
 }
 
 /** Collect gas by air displacement; wrong jar orientation makes the gas leak out. */
@@ -492,20 +681,8 @@ export function collectByAirDisplacement(stateInput: WorldState, sourceId: numbe
     // Wrong orientation: the collected gas escapes (reduced retention, exposure handled elsewhere).
     const leak = opts.leakFactor ?? 0.8
     const kept = actual * (1 - leak)
-    // Remove the portion that leaks from the target.
-    for (const id of Object.keys(source.chem.gasMmol)) void id
-    let leaked = 0
-    for (const id of Object.keys(target.chem.gasMmol)) {
-      if (id in source.chem.gasMmol) continue
-      const amount = target.chem.gasMmol[id]
-      const loss = amount * (actual > 0 ? 0 : 0)
-      if (loss > 0) leaked += loss
-    }
-    // Simpler deterministic leak: remove the freshly transferred fraction from target.
-    const tempTarget = transferBackLeak(target, actual * leak)
-    leaked = tempTarget
+    const leaked = transferBackLeak(target, actual * leak)
     events.push({ type: 'spill', atMs: state.timeMs, vesselId: target.id, severity: 'warning', message: `${target.name} 放置方向错误，${dense ? '密度大于空气' : '密度小于空气'}的气体从瓶口逸出`, data: { densityRelativeToAir: density, inverted, leakedMmol: leaked, keptMmol: kept } })
-    void kept
   } else {
     const vented = ventOpenVessel(target)
     events.push({ type: 'gas-flow', atMs: state.timeMs, vesselId: sourceId, targetVesselId: targetId, amountMmol: actual, message: `${source.name} → ${target.name}：排空气集气 ${actual.toFixed(3)} mmol`, data: { ventedMmol: vented, densityRelativeToAir: density } })
@@ -533,9 +710,14 @@ function transferBackLeak(target: WorldVessel, amountMmol: number): number {
 export type SplintResult = 'relight' | 'extinguish' | 'pop' | 'explosion' | 'no-change'
 export interface SplintAnalysis { result: SplintResult; message: string; consumedO2Mmol: number; gasId?: string }
 
-/** Qualitative burning-splint test. Burning splint consumes O2; H2 gives a squeaky pop. */
-export function splintTest(input: Record<string, number> | string, opts: { splintOxygenMmol?: number } = {}): SplintAnalysis {
+/** Qualitative burning-splint test. Distinguishes air (~21% O2), O2-enriched (>35%), CO2/N2-rich (<12% O2), and H2/O2 pop. */
+export function splintTest(input: Record<string, number> | string, opts: { splintOxygenMmol?: number; airMmol?: number } = {}): SplintAnalysis {
   const mixture: Record<string, number> = typeof input === 'string' ? { [input]: 1 } : { ...input }
+  const air = Math.max(0, opts.airMmol ?? 0)
+  if (air > 0) {
+    mixture.O2 = (mixture.O2 ?? 0) + air * 0.21
+    mixture.N2 = (mixture.N2 ?? 0) + air * 0.79
+  }
   const total = Object.values(mixture).reduce((sum, n) => sum + Math.max(0, n), 0)
   if (total <= 0) return { result: 'no-change', message: '木条无明显变化', consumedO2Mmol: opts.splintOxygenMmol ?? 0.2 }
   const h2 = mixture.H2 ?? 0
@@ -549,38 +731,62 @@ export function splintTest(input: Record<string, number> | string, opts: { splin
   if (h2 > 0 && o2 === 0 && h2Fraction > 0.5) {
     return { result: 'pop', message: '氢气燃烧，发出爆鸣声', consumedO2Mmol: consumed, gasId: 'H2' }
   }
-  if (o2Fraction >= 0.3) {
+  if (o2Fraction > 0.35) {
     return { result: 'relight', message: '带火星木条复燃，支持燃烧的气体为氧气', consumedO2Mmol: consumed, gasId: 'O2' }
   }
-  if ((mixture.CO2 ?? 0) / total > 0.5 || (mixture.N2 ?? 0) / total > 0.5 || o2Fraction < 0.05) {
+  if ((mixture.CO2 ?? 0) / total > 0.5 || (mixture.N2 ?? 0) / total > 0.85 || o2Fraction < 0.12) {
     return { result: 'extinguish', message: '燃着的木条熄灭，气体不支持燃烧', consumedO2Mmol: consumed }
   }
-  return { result: 'no-change', message: '木条持续燃烧，无明显变化', consumedO2Mmol: consumed }
+  return { result: 'no-change', message: '木条在空气中持续燃烧，无明显变化', consumedO2Mmol: consumed }
 }
 
-/** Immutable splint test on a vessel: consumes O2, records reading, may explode H2/O2 mixtures. */
+/** Immutable splint test on a vessel: accounts for headspace air, consumes O2, records reading, may explode H2/O2 mixtures. */
 export function applySplintTest(stateInput: WorldState, vesselId: number, opts: { events?: SimEvent[] } = {}): { state: WorldState; result: SplintResult; message: string } {
   const state = structuredClone(stateInput)
   const events = opts.events ?? []
   const vessel = state.vessels.find((v) => v.id === vesselId)
   if (!vessel) return { state, result: 'no-change', message: '找不到容器' }
-  const analysis = splintTest(vessel.chem.gasMmol)
-  const consumed = Math.min(analysis.consumedO2Mmol, vessel.chem.gasMmol.O2 ?? 0)
-  if (consumed > 0) {
-    vessel.chem.gasMmol.O2 -= consumed
+  const analysis = splintTest(vessel.chem.gasMmol, { airMmol: vessel.chem.airMmol ?? 0 })
+  let remainConsume = analysis.consumedO2Mmol
+  const fromPure = Math.min(remainConsume, vessel.chem.gasMmol.O2 ?? 0)
+  if (fromPure > 0) {
+    vessel.chem.gasMmol.O2 -= fromPure
     if (vessel.chem.gasMmol.O2 <= 1e-9) delete vessel.chem.gasMmol.O2
+    remainConsume -= fromPure
   }
+  if (remainConsume > 0 && (vessel.chem.airMmol ?? 0) > 0) {
+    const airAvailO2 = (vessel.chem.airMmol ?? 0) * 0.21
+    const fromAir = Math.min(remainConsume, airAvailO2)
+    if (fromAir > 0) {
+      const airUsed = fromAir / 0.21
+      vessel.chem.airMmol = Math.max(0, (vessel.chem.airMmol ?? 0) - airUsed)
+      vessel.chem.gasMmol.N2 = (vessel.chem.gasMmol.N2 ?? 0) + airUsed * 0.79
+      remainConsume -= fromAir
+    }
+  }
+  const consumed = analysis.consumedO2Mmol - remainConsume
   vessel.legacy = { ...(vessel.legacy ?? {}), splintResult: analysis.result, reading: analysis.message }
   events.push({ type: 'notice', atMs: state.timeMs, vesselId, severity: analysis.result === 'pop' ? 'warning' : 'info', message: `${vessel.name}：${analysis.message}`, data: { splint: analysis.result, consumedO2Mmol: consumed } })
   if (analysis.result === 'pop') {
     const h2 = vessel.chem.gasMmol.H2 ?? 0
-    const o2 = vessel.chem.gasMmol.O2 ?? 0
-    const react = Math.min(h2 / 2, o2)
+    const airO2 = (vessel.chem.airMmol ?? 0) * 0.21
+    const o2Total = (vessel.chem.gasMmol.O2 ?? 0) + airO2
+    const react = Math.min(h2 / 2, o2Total)
     if (react > 0) {
       vessel.chem.gasMmol.H2 -= react * 2
       if (vessel.chem.gasMmol.H2 <= 1e-9) delete vessel.chem.gasMmol.H2
-      vessel.chem.gasMmol.O2 -= react
-      if (vessel.chem.gasMmol.O2 <= 1e-9) delete vessel.chem.gasMmol.O2
+      let o2Need = react
+      const takePure = Math.min(o2Need, vessel.chem.gasMmol.O2 ?? 0)
+      if (takePure > 0) {
+        vessel.chem.gasMmol.O2 -= takePure
+        if (vessel.chem.gasMmol.O2 <= 1e-9) delete vessel.chem.gasMmol.O2
+        o2Need -= takePure
+      }
+      if (o2Need > 0 && (vessel.chem.airMmol ?? 0) > 0) {
+        const airUsed = Math.min(vessel.chem.airMmol ?? 0, o2Need / 0.21)
+        vessel.chem.airMmol = Math.max(0, (vessel.chem.airMmol ?? 0) - airUsed)
+        vessel.chem.gasMmol.N2 = (vessel.chem.gasMmol.N2 ?? 0) + airUsed * 0.79
+      }
       vessel.chem.gasMmol['H2O:g'] = (vessel.chem.gasMmol['H2O:g'] ?? 0) + react * 2
     }
     if (react > 0.2) {

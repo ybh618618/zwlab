@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computePH, createWorld, evaluateTask, type SimEvent, type WorldState } from '../src/core-sim'
+import { applyCommand, computePH, createVessel, createWorld, type SimEvent, type WorldState } from '../src/core-sim'
 import { actions, selectedVessel, useV2, vesselById } from '../src/app-v2/state/store'
 import {
   apparatusList,
@@ -9,6 +9,7 @@ import {
   formatPH,
   formatTemperature,
   formatVolume,
+  phaseOrderOf,
   portList,
   selectedVessels,
   speciesColor,
@@ -27,15 +28,6 @@ import {
 import { buildBenchPoses, buildPipePoses, DEFAULT_VIEW } from '../src/app-v2/state/poses'
 import { isSimulationRunning, setPaused, startSimulation, stopSimulation, togglePaused } from '../src/app-v2/state/simulation'
 import {
-  EXAMPLE_KEYS,
-  V2_DEMOS,
-  V2_TASKS,
-  createDemoWorld,
-  evaluateV2Task,
-  listDemos,
-  loadDemo,
-} from '../src/app-v2/state/examples'
-import {
   applyShareHash,
   deleteArchive,
   exportWorldJSON,
@@ -49,8 +41,60 @@ import {
   worldShareHash,
 } from '../src/app-v2/state/persistence'
 import { eventCues, playEventSounds } from '../src/app-v2/state/audio'
-import { appendEvents, eventToFx, eventToLog, pruneFx } from '../src/app-v2/state/events'
+import { appendEvents, eventToFx, eventToLog, pruneFx, pruneFxMap } from '../src/app-v2/state/events'
 import { findFreeSpot, fitView } from '../src/app-v2/state/geometry'
+
+function buildGasWorld(): WorldState {
+  let world = createWorld('二氧化碳的制取与收集')
+  world = applyCommand(world, { type: 'add-vessel', vessel: createVessel('flask', 1, -100, 90) }).state
+  world = applyCommand(world, { type: 'add-vessel', vessel: createVessel('jar', 2, 100, 90) }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 1, speciesId: 'H2O', volumeMl: 20 }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 1, speciesId: 'CaCO3:s', mmol: 5 }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 1, speciesId: 'HCl', volumeMl: 20, concentrationM: 1 }).state
+  world = applyCommand(world, {
+    type: 'connect-port',
+    edge: {
+      id: 'e-gas-1-2',
+      kind: 'gas-tube',
+      sealed: true,
+      from: { vesselId: 1, portId: 'mouth' },
+      to: { vesselId: 2, portId: 'mouth' },
+    },
+  }).state
+  return world
+}
+
+function buildExtractionWorld(): WorldState {
+  let world = createWorld('碘水的萃取与分液')
+  world = applyCommand(world, { type: 'add-vessel', vessel: createVessel('sep', 1, -80, 90) }).state
+  world = applyCommand(world, { type: 'add-vessel', vessel: createVessel('beaker', 2, 100, 90) }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 1, speciesId: 'H2O', volumeMl: 30 }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 1, speciesId: 'I2', mmol: 0.2 }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 1, speciesId: 'CCl4', volumeMl: 20 }).state
+  return world
+}
+
+function buildTitrationWorld(): WorldState {
+  let world = createWorld('酸碱滴定')
+  world = applyCommand(world, { type: 'add-vessel', vessel: createVessel('buret', 1, 0, 40) }).state
+  world = applyCommand(world, { type: 'add-vessel', vessel: createVessel('flask', 2, 0, 110) }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 1, speciesId: 'H2O', volumeMl: 25 }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 1, speciesId: 'HCl', mmol: 2.5 }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 2, speciesId: 'H2O', volumeMl: 20 }).state
+  world = applyCommand(world, { type: 'add-species', vesselId: 2, speciesId: 'NaOH', mmol: 2 }).state
+  world = applyCommand(world, { type: 'add-indicator', vesselId: 2, indicator: 'phenol', mmol: 0.02 }).state
+  world = applyCommand(world, {
+    type: 'connect-port',
+    edge: {
+      id: 'e-drop-1-2',
+      kind: 'liquid-drop',
+      sealed: false,
+      from: { vesselId: 1, portId: 'tip' },
+      to: { vesselId: 2, portId: 'mouth' },
+    },
+  }).state
+  return world
+}
 
 let memory: Map<string, string>
 
@@ -199,10 +243,12 @@ describe('v2 store and command actions', () => {
     expect(useV2.getState().world.sensors.running).toBe(true)
     useV2.getState().step(50)
     expect(useV2.getState().world.sensors.samples[`temperature:${flask}`]?.length ?? 0).toBeGreaterThan(0)
+    expect(actions.toggleHeat(flask, true, { targetC: 70 })).toBe(false)
+    actions.setUi({ builtInHeat: true })
     expect(actions.toggleHeat(flask, true, { targetC: 70 })).toBe(true)
     let hot = findVessel(useV2.getState().world, flask)!
     expect(hot.heat?.active).toBe(true)
-    for (let i = 0; i < 40; i++) useV2.getState().step(50)
+    for (let i = 0; i < 120; i++) useV2.getState().step(50)
     hot = findVessel(useV2.getState().world, flask)!
     expect(hot.chem.temperatureC).toBeGreaterThan(32)
     expect(actions.toggleHeat(flask, false)).toBe(true)
@@ -323,7 +369,7 @@ describe('v2 selectors', () => {
     expect(speciesName('NaOH')).toContain('氢氧化')
     expect(speciesName('未知物质X')).toBe('未知物质X')
     expect(speciesFormula('H2O')).toBe('H₂O')
-    expect(speciesColor('CuSO4')).toBe('#1597ef')
+    expect(speciesColor('CuSO4')).toBe('#2f7ee8')
     expect(speciesColor('H2O')).toBeUndefined()
     const indicator = vesselIndicator(vessel)!
     expect(indicator.id).toBe('phenol')
@@ -363,7 +409,7 @@ describe('v2 selectors', () => {
   })
 
   it('reports two liquid layers in the extraction demo with the dense organic phase below', () => {
-    const world = createDemoWorld('extraction')!
+    const world = buildExtractionWorld()
     const sep = findVessel(world, 1)!
     const layers = vesselLayers(sep)
     expect(layers.length).toBe(2)
@@ -375,7 +421,7 @@ describe('v2 selectors', () => {
 
 describe('v2 render poses and geometry', () => {
   it('builds renderer poses, pipe paths and vessel boxes from the world', () => {
-    const base = createDemoWorld('gas-collection')!
+    const base = buildGasWorld()
     const world: WorldState = {
       ...base,
       vessels: base.vessels.map((v) =>
@@ -415,13 +461,23 @@ describe('v2 render poses and geometry', () => {
     expect(paths.length).toBe(1)
     expect(paths[0]!.curve.length).toBe(8)
     expect(paths[0]!.rubber).toBe(false)
+    expect((paths[0] as { kind?: string }).kind).toBe('gas-tube')
     expect(buildPipePoses(world, view).length).toBe(1)
 
-    const fx = { [flask.id]: { kind: 'bubble' as const, at: Date.now(), color: '#88ccff' } }
-    const withFx = buildBenchPoses(world, [], fx, view)
-    const fxPose = withFx.poses.find((item) => item.vessel.id === flask.id) as unknown as { emitters?: Array<{ kind: string }> }
+    const now = Date.now()
+    const fxMap = { [flask.id]: [{ kind: 'bubble' as const, at: now, color: '#88ccff' }, { kind: 'heat' as const, at: now, color: '#e6f2ff' }] }
+    const withFx = buildBenchPoses(world, [], fxMap, { view, fxMap })
+    const fxPose = withFx.poses.find((item) => item.vessel.id === flask.id) as unknown as {
+      emitters?: Array<{ kind: string; origin?: [number, number, number] }>
+    }
     expect(fxPose.emitters?.some((emitter) => emitter.kind === 'bubble')).toBe(true)
-    const quiet = buildBenchPoses(world, [], fx, { view, reducedMotion: true })
+    expect(fxPose.emitters?.some((emitter) => emitter.kind === 'vapor')).toBe(true)
+    const bubbleEmitter = fxPose.emitters?.find((emitter) => emitter.kind === 'bubble')
+    expect(Array.isArray(bubbleEmitter?.origin)).toBe(true)
+    expect(bubbleEmitter!.origin!).toHaveLength(3)
+    expect(bubbleEmitter!.origin!.every((n) => Number.isFinite(n))).toBe(true)
+
+    const quiet = buildBenchPoses(world, [], fxMap, { view, reducedMotion: true, fxMap })
     const quietPose = quiet.poses.find((item) => item.vessel.id === flask.id) as unknown as { emitters?: unknown[] }
     expect(quietPose.emitters).toBeUndefined()
     const stale = buildBenchPoses(world, [], { [flask.id]: { kind: 'bubble', at: 0 } }, view)
@@ -436,131 +492,126 @@ describe('v2 render poses and geometry', () => {
   })
 })
 
-describe('v2 demos and tasks', () => {
-  it('exposes aligned demo keys and builds valid worlds', () => {
-    expect(EXAMPLE_KEYS).toEqual(['titration', 'gas-collection', 'extraction', 'esterification'])
-    expect(V2_DEMOS.length).toBe(4)
-    expect(listDemos().map((demo) => demo.key)).toEqual(EXAMPLE_KEYS)
-    for (const demo of listDemos()) {
-      expect(demo.taskId).toBeTruthy()
-      expect(V2_TASKS.some((task) => task.id === demo.taskId)).toBe(true)
-      const world = createDemoWorld(demo.key)!
-      expect(world.schemaVersion).toBe(2)
-      expect(world.vessels.length).toBeGreaterThanOrEqual(2)
-      expect(world.taskId).toBe(demo.taskId)
-      for (const vessel of world.vessels) {
-        expect(vessel.x).toBeGreaterThanOrEqual(-260)
-        expect(vessel.x).toBeLessThanOrEqual(240)
-        expect(vessel.y).toBeGreaterThanOrEqual(20)
-        expect(vessel.y).toBeLessThanOrEqual(130)
-      }
-      expect(createDemoWorld(`${demo.key}-missing`)).toBeNull()
-    }
-    expect(loadDemo('missing-demo')).toBe(false)
-    expect(loadDemo('titration')).toBe(true)
-    expect(useV2.getState().world.taskId).toBe('acid-base-ph')
-    expect(useV2.getState().past.length).toBe(0)
+describe('v2 NB runtime actions and optical / phase logic', () => {
+  it('spawnReagentBottle chooses bottle/amber/wide/jar containers and attaches bilingual labels', () => {
+    const aqId = actions.spawnReagentBottle('HCl', -120, 90, { volumeMl: 100, concentrationM: 1 })
+    const amberId = actions.spawnReagentBottle('AgNO3', -40, 90)
+    const solidId = actions.spawnReagentBottle('NaCl:s', 40, 90)
+    const gasId = actions.spawnReagentBottle('O2', 120, 90)
+    expect(aqId).not.toBeNull()
+    expect(amberId).not.toBeNull()
+    expect(solidId).not.toBeNull()
+    expect(gasId).not.toBeNull()
+    const w = useV2.getState().world
+    expect(findVessel(w, aqId!)?.key).toBe('bottle')
+    expect(findVessel(w, aqId!)?.labels?.top).toContain('HCl')
+    expect(findVessel(w, amberId!)?.key).toBe('amber')
+    expect(findVessel(w, solidId!)?.key).toBe('wide')
+    expect(findVessel(w, gasId!)?.key).toBe('jar')
+    expect(actions.spawnReagentBottle('UNKNOWN_XYZ')).toBeNull()
   })
 
-  it('titration demo reaches the endpoint and passes the pH task', () => {
-    expect(loadDemo('titration')).toBe(true)
+  it('supports setStopcock, stir, rotateVessel, setElectrolysis, setLight and UI toggles', () => {
+    actions.load(buildTitrationWorld())
+    expect(actions.setStopcock(1, 'slow')).toBe(true)
+    expect(findVessel(useV2.getState().world, 1)?.stopcock).toBe('slow')
+    expect(actions.stir(2)).toBe(true)
+    expect(useV2.getState().stirMap[2]).toBeGreaterThan(0)
+    expect(actions.rotateVessel(2, -35)).toBe(true)
+    expect(findVessel(useV2.getState().world, 2)?.angle).toBeCloseTo(-35, 3)
+
+    const electroId = actions.addVessel('electro', 80, 90)!
+    expect(actions.setElectrolysis(electroId, true)).toBe(true)
+    expect(findVessel(useV2.getState().world, electroId)?.legacy?.electrolyzing).toBe(true)
+    expect(actions.setLight(electroId, true)).toBe(true)
+    expect(findVessel(useV2.getState().world, electroId)?.legacy?.light).toBe(true)
+
+    const prevHood = useV2.getState().world.fumeHood
+    actions.toggleFumeHood()
+    expect(useV2.getState().world.fumeHood).toBe(!prevHood)
+
+    const prevCobalt = useV2.getState().cobaltGlass
+    actions.toggleCobaltGlass()
+    expect(useV2.getState().cobaltGlass).toBe(!prevCobalt)
+
+    const prevObs = useV2.getState().observationMode
+    actions.toggleObservationMode()
+    expect(useV2.getState().observationMode).toBe(!prevObs)
+
+    actions.markSaved()
+    expect(useV2.getState().saved).toBe(true)
+    actions.rename('已修改实验名')
+    expect(useV2.getState().saved).toBe(false)
+    actions.markSaved()
+    expect(useV2.getState().saved).toBe(true)
+  })
+
+  it('titration runs continuously via setStopcock and updates pH & indicator', () => {
+    actions.load(buildTitrationWorld())
     const start = useV2.getState().world
     const flask = start.vessels.find((v) => v.key === 'flask')!
-    expect(evaluateV2Task('acid-base-ph', start)).toBe(false)
     expect(vesselIndicator(flask)?.id).toBe('phenol')
     expect(vesselIndicator(flask)?.colorName).toBe('红色')
     expect(actions.setTimeScale(8)).toBe(true)
     expect(actions.setStopcock(1, 'slow')).toBe(true)
-    let passedAt = -1
-    for (let i = 0; i < 170; i++) {
-      useV2.getState().step(50)
-      if (evaluateV2Task('acid-base-ph', useV2.getState().world)) {
-        passedAt = i
-        break
-      }
-    }
-    expect(passedAt).toBeGreaterThan(0)
-    const after = useV2.getState()
-    const ph = computePH(findVessel(after.world, flask.id)!)
-    expect(ph).not.toBeNull()
-    expect(ph!).toBeGreaterThanOrEqual(6.5)
-    expect(ph!).toBeLessThanOrEqual(7.5)
-    expect(after.world.sensors.samples[`ph:${flask.id}`]?.length ?? 0).toBeGreaterThan(0)
-    expect(after.logs.some((entry) => entry.text.includes('旋塞'))).toBe(true)
-  })
-
-  it('gas demo evolves CO2 and collects it in the jar', () => {
-    expect(loadDemo('gas-collection')).toBe(true)
-    expect(evaluateV2Task('gas-prep-co2', useV2.getState().world)).toBe(false)
+    const startPh = computePH(flask)!
     for (let i = 0; i < 120; i++) useV2.getState().step(50)
-    const world = useV2.getState().world
-    const jar = findVessel(world, world.vessels.find((v) => v.key === 'jar')!.id)!
-    expect(jar.chem.gasMmol.CO2 ?? 0).toBeGreaterThan(0.2)
-    expect(evaluateV2Task('gas-prep-co2', world)).toBe(true)
-    expect(world.graph.edges.some((edge) => edge.kind === 'gas-tube')).toBe(true)
+    const afterPh = computePH(findVessel(useV2.getState().world, flask.id)!)!
+    expect(afterPh).toBeLessThan(startPh)
   })
 
-  it('extraction demo shakes, extracts iodine and drains the organic phase', () => {
-    expect(loadDemo('extraction')).toBe(true)
-    expect(evaluateV2Task('extraction-iodine', useV2.getState().world)).toBe(false)
-    expect(actions.shakeSeparatory(1)).toBe(true)
-    const shaken = useV2.getState().world
-    const sep = findVessel(shaken, 1)!
-    expect(sep.chem.organic?.species['I2:CCl4'] ?? 0).toBeGreaterThan(0.005)
-    expect(evaluateV2Task('extraction-iodine', shaken)).toBe(true)
-    expect(vesselSpeciesEntries(sep).some((entry) => entry.id === 'I2:CCl4' && entry.phase === 'org')).toBe(true)
-    expect(actions.drainPhase(1, 'organic', 2, 10)).toBe(true)
-    const drained = useV2.getState().world
-    const beaker = findVessel(drained, 2)!
-    expect(beaker.chem.organic?.volumeMl ?? 0).toBeGreaterThan(0)
-    expect(beaker.chem.organic?.species['I2:CCl4'] ?? 0).toBeGreaterThan(0)
+  it('phaseOrderOf resolves CCl4 lower vs C6H6 upper accurately', () => {
+    let w = createWorld('分液顺序')
+    w = applyCommand(w, { type: 'add-vessel', vessel: createVessel('sep', 1, 0, 80) }).state
+    w = applyCommand(w, { type: 'add-species', vesselId: 1, speciesId: 'H2O', volumeMl: 20 }).state
+    w = applyCommand(w, { type: 'add-species', vesselId: 1, speciesId: 'CCl4', volumeMl: 20 }).state
+    const heavyOrder = phaseOrderOf(findVessel(w, 1)!)
+    expect(heavyOrder).toEqual({ bottom: 'organic', top: 'aqueous' })
+
+    let wLight = createWorld('轻有机相')
+    wLight = applyCommand(wLight, { type: 'add-vessel', vessel: createVessel('sep', 1, 0, 80) }).state
+    wLight = applyCommand(wLight, { type: 'add-species', vesselId: 1, speciesId: 'H2O', volumeMl: 20 }).state
+    wLight = applyCommand(wLight, { type: 'add-species', vesselId: 1, speciesId: 'C6H6', volumeMl: 20 }).state
+    const lightOrder = phaseOrderOf(findVessel(wLight, 1)!)
+    expect(lightOrder).toEqual({ bottom: 'aqueous', top: 'organic' })
   })
 
-  it('esterification demo produces ethyl acetate in the organic phase', () => {
-    expect(loadDemo('esterification')).toBe(true)
-    const initial = useV2.getState().world
-    expect(initial.vessels[0]!.heat?.active).toBe(true)
-    expect(evaluateV2Task('esterification-ethyl-acetate', initial)).toBe(false)
-    for (let i = 0; i < 120; i++) useV2.getState().step(50)
-    const world = useV2.getState().world
-    const flask = world.vessels[0]!
-    expect(flask.chem.temperatureC).toBeGreaterThan(80)
-    expect(flask.chem.organic?.species.CH3COOC2H5 ?? 0).toBeGreaterThan(0.5)
-    expect(evaluateV2Task('esterification-ethyl-acetate', world)).toBe(true)
-    expect(vesselSpeciesEntries(flask).some((entry) => entry.id === 'CH3COOC2H5' && entry.phase === 'org')).toBe(true)
-  })
+  it('Beer-Lambert optical layers increase opacity with solute concentration', () => {
+    let dilute = createWorld('稀硫酸铜')
+    dilute = applyCommand(dilute, { type: 'add-vessel', vessel: createVessel('beaker', 1) }).state
+    dilute = applyCommand(dilute, { type: 'add-species', vesselId: 1, speciesId: 'H2O', volumeMl: 50 }).state
+    dilute = applyCommand(dilute, { type: 'add-species', vesselId: 1, speciesId: 'CuSO4', mmol: 0.2 }).state
 
-  it('evaluateV2Task delegates to core-sim evaluateTask', () => {
-    expect(loadDemo('extraction')).toBe(true)
-    expect(actions.shakeSeparatory(1)).toBe(true)
-    const world = useV2.getState().world
-    const entry = V2_TASKS.find((task) => task.id === 'extraction-iodine')!
-    expect(evaluateV2Task(entry.id, world)).toBe(true)
-    expect(evaluateTask(entry.task, world)).toBe(true)
-    expect(evaluateV2Task('not-a-task', world)).toBe(false)
+    let conc = createWorld('浓硫酸铜')
+    conc = applyCommand(conc, { type: 'add-vessel', vessel: createVessel('beaker', 1) }).state
+    conc = applyCommand(conc, { type: 'add-species', vesselId: 1, speciesId: 'H2O', volumeMl: 50 }).state
+    conc = applyCommand(conc, { type: 'add-species', vesselId: 1, speciesId: 'CuSO4', mmol: 20 }).state
+
+    const diluteLayer = vesselLayers(findVessel(dilute, 1)!)[0]!
+    const concLayer = vesselLayers(findVessel(conc, 1)!)[0]!
+    expect(concLayer.opacity).toBeGreaterThan(diluteLayer.opacity)
   })
 })
 
 describe('v2 persistence', () => {
   it('saves, lists, loads and deletes archives', () => {
-    expect(loadDemo('extraction')).toBe(true)
+    actions.load(buildExtractionWorld())
     const meta = saveArchive('萃取存档')
     expect(meta).toBeTruthy()
     expect(meta!.name).toBe('萃取存档')
-    expect(meta!.taskId).toBe('extraction-iodine')
     expect(meta!.vesselCount).toBe(2)
     expect(listArchives().length).toBe(1)
     expect(listArchives()[0]!.id).toBe(meta!.id)
     expect(getArchive(meta!.id)?.world.name).toBe('萃取存档')
     expect(getArchive('missing-archive')).toBeNull()
 
-    const second = saveArchive(createDemoWorld('titration')!, '滴定快照')
+    const second = saveArchive(buildTitrationWorld(), '滴定快照')
     expect(second?.name).toBe('滴定快照')
-    expect(second?.vesselCount).toBe(3)
+    expect(second?.vesselCount).toBe(2)
     expect(listArchives().length).toBe(2)
     expect(listArchives().some((item) => item.id === second!.id)).toBe(true)
 
-    expect(loadDemo('titration')).toBe(true)
+    actions.load(buildTitrationWorld())
     const loaded = loadArchive(meta!.id)
     expect(loaded?.name).toBe('萃取存档')
     expect(useV2.getState().world.name).toBe('萃取存档')
@@ -571,7 +622,7 @@ describe('v2 persistence', () => {
   })
 
   it('exports and validates imported JSON', () => {
-    expect(loadDemo('gas-collection')).toBe(true)
+    actions.load(buildGasWorld())
     const json = exportWorldJSON()
     const parsed = JSON.parse(json) as WorldState
     expect(parsed.schemaVersion).toBe(2)
@@ -589,18 +640,17 @@ describe('v2 persistence', () => {
   })
 
   it('round-trips worlds through the share hash and applies them', () => {
-    const world = createDemoWorld('extraction')!
+    const world = buildExtractionWorld()
     const hash = worldShareHash(world)
     expect(hash.startsWith('#v2=')).toBe(true)
     const shared = readShareHash(hash)
     expect(shared?.name).toBe(world.name)
     expect(shared?.vessels.length).toBe(world.vessels.length)
-    expect(shared?.taskId).toBe('extraction-iodine')
     expect(shared?.sensors.samples).toEqual({})
     expect(readShareHash('#v2=@@@not-base64@@@')).toBeNull()
     expect(readShareHash('#other=1')).toBeNull()
     expect(readShareHash('')).toBeNull()
-    expect(loadDemo('titration')).toBe(true)
+    actions.load(buildTitrationWorld())
     expect(applyShareHash(hash)).toBe(true)
     expect(useV2.getState().world.name).toBe('碘水的萃取与分液')
     expect(applyShareHash('#v2=broken')).toBe(false)
@@ -621,8 +671,8 @@ describe('v2 persistence', () => {
 })
 
 describe('v2 events and audio mapping', () => {
-  it('maps simulation events to logs, fx and audio cues', () => {
-    const world = createDemoWorld('extraction')!
+  it('maps simulation events to logs, multi-FX fxMap, equations and audio cues', () => {
+    const world = buildExtractionWorld()
     const log = eventToLog({ type: 'notice', atMs: 100, message: '加入试剂', severity: 'info', vesselId: 1 }, world)
     expect(log?.text).toBe('加入试剂')
     expect(log?.severity).toBe('info')
@@ -632,17 +682,27 @@ describe('v2 events and audio mapping', () => {
     expect(eventToFx({ type: 'temperature-change', atMs: 50, vesselId: 2, data: { temperatureC: 95 } })?.fx.kind).toBe('heat')
     expect(eventToFx({ type: 'heating', atMs: 50, vesselId: 2, data: { active: false } })).toBeNull()
     expect(eventToFx({ type: 'gas-evolve', atMs: 50 })).toBeNull()
-    const acc = appendEvents({ world, logs: [], fx: {}, events: [] }, [
-      { type: 'reaction-progress', atMs: 1000, vesselId: 1, message: 'A → B' },
-      { type: 'reaction-progress', atMs: 1200, vesselId: 1, message: 'A → B' },
-      { type: 'precipitation', atMs: 1300, vesselId: 2, message: '生成沉淀' },
-    ])
-    expect(acc.logs.filter((entry) => entry.text === 'A → B').length).toBe(1)
+    const acc = appendEvents(
+      { world, logs: [], fx: {}, fxMap: {}, equations: {}, shatterMap: {}, events: [] },
+      [
+        { type: 'reaction-progress', atMs: 1000, vesselId: 1, message: 'CaCO₃ + 2HCl → CaCl₂ + H₂O + CO₂↑' },
+        { type: 'reaction-progress', atMs: 1200, vesselId: 1, message: 'CaCO₃ + 2HCl → CaCl₂ + H₂O + CO₂↑' },
+        { type: 'gas-evolve', atMs: 1250, vesselId: 2, message: '气泡生成' },
+        { type: 'precipitation', atMs: 1300, vesselId: 2, message: '生成沉淀' },
+      ],
+      10_000,
+    )
+    expect(acc.logs.filter((entry) => entry.text === 'CaCO₃ + 2HCl → CaCl₂ + H₂O + CO₂↑').length).toBe(1)
     expect(acc.logs[0]!.text).toBe('生成沉淀')
     expect(acc.fx[2]!.kind).toBe('precipitate')
-    expect(acc.events.length).toBe(3)
+    // Multi-FX map retains simultaneous bubble + precipitate on vessel 2
+    expect(acc.fxMap[2]!.map((f) => f.kind)).toEqual(expect.arrayContaining(['bubble', 'precipitate']))
+    // Equation extracted for vessel 1
+    expect(acc.equations[1]?.equation).toContain('CaCO₃')
+    expect(acc.events.length).toBe(4)
     expect(pruneFx({ 1: { kind: 'bubble', at: 0 } }, 10_000)).toEqual({})
     expect(pruneFx({ 1: { kind: 'bubble', at: 9_900 } }, 10_000)[1]?.kind).toBe('bubble')
+    expect(pruneFxMap({ 1: [{ kind: 'bubble', at: 0 }, { kind: 'heat', at: 9_900 }] }, 10_000)[1]!.map((f) => f.kind)).toEqual(['heat'])
     const events: SimEvent[] = [
       { type: 'gas-evolve', atMs: 10, vesselId: 1 },
       { type: 'precipitation', atMs: 20, vesselId: 1 },

@@ -1,18 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import * as sim from '../src/core-sim/index'
 import { clearInstalledPacks } from '../src/core-sim/index'
 import type { SimEvent, WorldState } from '../src/core-sim/index'
-import {
-  V2_TASKS,
-  activeV2Task,
-  buildTaskHistory,
-  describeRule,
-  evaluateActiveTask,
-  evaluateV2Task,
-  findV2Task,
-  listV2Tasks,
-  prepareV2Task,
-} from '../src/app-v2/ecosystem/tasks'
+import { SensorsPanel } from '../src/app-v2/ecosystem/dialogs/SensorsDialog'
+import { MicroPanel } from '../src/app-v2/ecosystem/dialogs/MicroPanel'
+import { CrystalDialog } from '../src/app-v2/ecosystem/dialogs/CrystalDialog'
+import { SettingsDialog } from '../src/app-v2/ecosystem/dialogs/SettingsDialog'
+import { ReportDialog } from '../src/app-v2/ecosystem/dialogs/ReportDialog'
 import {
   SAMPLE_PLUGIN_PACKS,
   clearAllPlugins,
@@ -72,150 +68,50 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-// ---------------- tasks ----------------
+function makeSampleWorld(name = '酸碱中和实验'): WorldState {
+  let world = sim.createWorld(name)
+  world = run(world, { type: 'add-vessel', vessel: sim.createVessel('beaker', 1, 0, 80) }).state
+  world = add(world, 1, 'H2O', { volumeMl: 40 }).state
+  world = add(world, 1, 'HCl', { mmol: 2 }).state
+  world = run(world, { type: 'add-vessel', vessel: sim.createVessel('flask', 2, 120, 80) }).state
+  return world
+}
 
-describe('v2 任务库与评估', () => {
-  it('至少 5 个任务，id 唯一，覆盖酸碱/pH、气体制取、过滤、萃取、酯化、银镜', () => {
-    expect(V2_TASKS.length).toBeGreaterThanOrEqual(5)
-    const ids = V2_TASKS.map((task) => task.id)
-    expect(new Set(ids).size).toBe(ids.length)
-    expect(ids).toEqual(expect.arrayContaining(['acid-base-ph', 'gas-prep-co2', 'filtration-salt', 'extraction-iodine', 'esterification-ethyl-acetate', 'silver-mirror']))
-    expect(listV2Tasks().length).toBe(V2_TASKS.length)
-    expect(findV2Task('acid-base-ph')?.title).toBeTruthy()
-    expect(findV2Task('missing')).toBeUndefined()
-    expect(prepareV2Task('missing')).toBeNull()
-    for (const task of V2_TASKS) {
-      expect(task.rules.length).toBeGreaterThan(0)
-      expect(task.hints.length).toBeGreaterThan(0)
-      for (const rule of task.rules) expect(describeRule(rule).length).toBeGreaterThan(2)
-    }
-  })
+// ---------------- ecosystem live panels & UI copy ----------------
 
-  it('所有一键准备世界：taskId 正确且初始未通过，评估结构完整', () => {
-    for (const task of V2_TASKS) {
-      const world = task.prepare()
-      expect(world.schemaVersion).toBe(2)
-      expect(world.taskId).toBe(task.id)
-      expect(world.lesson).toBe(task.lesson)
-      const evaluation = evaluateV2Task(task, world, { events: [], logs: [] })!
-      expect(evaluation.passed, task.id).toBe(false)
-      expect(evaluation.total).toBe(task.rules.length)
-      expect(evaluation.results.length).toBe(task.rules.length)
-      expect(evaluation.passedCount).toBeLessThan(evaluation.total)
-      expect(evaluation.pending.length).toBe(evaluation.total - evaluation.passedCount)
-      expect(evaluation.pendingHints.length).toBeGreaterThanOrEqual(evaluation.pending.length)
-      expect(evaluation.percent).toBe(Math.round((evaluation.passedCount / evaluation.total) * 100))
-      expect(evaluateActiveTask(world)).not.toBeNull()
-      expect(activeV2Task(world)?.id).toBe(task.id)
-    }
-    expect(evaluateV2Task('unknown-task', sim.createWorld())).toBeNull()
-    expect(activeV2Task(sim.createWorld())).toBeUndefined()
-    expect(evaluateActiveTask(sim.createWorld())).toBeNull()
-  })
+describe('v2 生态面板接线与界面文案', () => {
+  it('SensorsPanel / MicroPanel / CrystalDialog / SettingsDialog / ReportDialog 均可无 DOM 渲染且不含开发术语', () => {
+    const htmls = [
+      renderToStaticMarkup(createElement(SensorsPanel)),
+      renderToStaticMarkup(createElement(MicroPanel)),
+      renderToStaticMarkup(createElement(CrystalDialog)),
+      renderToStaticMarkup(createElement(SettingsDialog)),
+      renderToStaticMarkup(createElement(ReportDialog)),
+    ]
+    const labels = ['SensorsPanel', 'MicroPanel', 'CrystalDialog', 'SettingsDialog', 'ReportDialog']
+    const jargon = /\b(core-sim|WorldState|WebGL2 桥接|JSON AST|legacyVessel|evaluateTask)\b/
+    htmls.forEach((html, idx) => {
+      expect(html.length, labels[idx]).toBeGreaterThan(20)
+      expect(html, labels[idx]).not.toMatch(jargon)
+    })
 
-  it('酸碱中和与 pH：加入等量 NaOH 后 pH≈7 且生成 NaCl，任务通过', () => {
-    let world = prepareV2Task('acid-base-ph')!
-    const start = evaluateV2Task('acid-base-ph', world)!
-    expect(start.results[0].passed).toBe(false)
-    const added = add(world, 1, 'NaOH', { volumeMl: 20, concentrationM: 0.1 })
-    world = added.state
-    const eq = sim.runUntilEquilibrium(world, 5)
-    world = eq.state
-    const ph = sim.computePH(v(world, 1))!
-    expect(ph).toBeGreaterThanOrEqual(6.8)
-    expect(ph).toBeLessThanOrEqual(7.2)
-    const evaluation = evaluateV2Task('acid-base-ph', world, { events: [...added.events, ...eq.events] })!
-    expect(evaluation.passed).toBe(true)
-    expect(evaluation.passedCount).toBe(evaluation.total)
-    expect(evaluation.pending).toHaveLength(0)
-  })
+    // Key live controls exist in SettingsDialog
+    const settingsHtml = htmls[3]
+    expect(settingsHtml).toContain('data-v2-action="setting-theme-dark"')
+    expect(settingsHtml).toContain('data-v2-action="setting-bg-white"')
+    expect(settingsHtml).toContain('data-v2-action="setting-cobalt"')
+    expect(settingsHtml).toContain('data-v2-action="setting-built-in-heat"')
+    expect(settingsHtml).toContain('data-v2-action="setting-observation-mode"')
+    expect(settingsHtml).toContain('data-v2-action="setting-show-equations"')
+    expect(settingsHtml).toContain('data-v2-action="setting-volume"')
+    expect(settingsHtml).toContain('data-v2-action="setting-continuous-sound"')
 
-  it('气体制取：CaCO3 + 足量 HCl 生成 CO2 与 CaCl2，任务通过', () => {
-    let world = prepareV2Task('gas-prep-co2')!
-    const added = add(world, 1, 'HCl', { volumeMl: 20, concentrationM: 1 })
-    world = added.state
-    const eq = sim.runUntilEquilibrium(world, 5)
-    world = eq.state
-    expect(v(world, 1).chem.gasMmol.CO2 ?? 0).toBeGreaterThan(0.05)
-    const evaluation = evaluateV2Task('gas-prep-co2', world, { events: [...added.events, ...eq.events] })!
-    expect(evaluation.passed).toBe(true)
-  })
-
-  it('过滤：过滤准备 + 过滤后 SiO2 留在滤纸、NaCl 进入滤液，任务通过', () => {
-    let world = prepareV2Task('filtration-salt')!
-    world = run(world, { type: 'prepare-filter', vesselId: 3 }).state
-    const filtered = run(world, { type: 'filter', fromId: 1, toId: 2, hasFunnel: true, hasFilterPaper: true })
-    world = filtered.state
-    expect(v(world, 4).chem.solids.find((solid) => solid.speciesId === 'SiO2')?.mmol).toBeGreaterThan(0.5)
-    expect(evaluateV2Task('filtration-salt', world, { events: filtered.events })!.passed).toBe(true)
-  })
-
-  it('萃取分液：振荡后碘进入有机相（I2:CCl4），任务通过', () => {
-    let world = prepareV2Task('extraction-iodine')!
-    const shaken = run(world, { type: 'shake-separatory', vesselId: 1 })
-    world = shaken.state
-    expect(v(world, 1).chem.organic?.species['I2:CCl4'] ?? 0).toBeGreaterThan(0.01)
-    expect(evaluateV2Task('extraction-iodine', world, { events: shaken.events })!.passed).toBe(true)
-  })
-
-  it('酯化：加热至 75 °C 以上生成乙酸乙酯并进入有机相，任务通过', () => {
-    let world = prepareV2Task('esterification-ethyl-acetate')!
-    world = run(world, { type: 'toggle-heat', vesselId: 1, active: true, powerW: 500, targetC: 90 }).state
-    const events: SimEvent[] = []
-    for (let i = 0; i < 500; i++) {
-      const out = sim.stepWorldWithEvents(world, 50, 1)
-      world = out.state
-      events.push(...out.events)
-    }
-    expect(v(world, 1).chem.organic?.species.CH3COOC2H5 ?? 0).toBeGreaterThan(0.1)
-    const evaluation = evaluateV2Task('esterification-ethyl-acetate', world, { events })!
-    expect(evaluation.passed).toBe(true)
-  })
-
-  it('银镜反应：乙醛 + 银氨溶液加热后析出 Ag，任务通过', () => {
-    let world = prepareV2Task('silver-mirror')!
-    const added = add(world, 1, 'CH3CHO', { mmol: 1, volumeMl: 1 })
-    world = added.state
-    world = run(world, { type: 'toggle-heat', vesselId: 1, active: true, powerW: 300, targetC: 70 }).state
-    const events: SimEvent[] = [...added.events]
-    for (let i = 0; i < 400; i++) {
-      const out = sim.stepWorldWithEvents(world, 50, 1)
-      world = out.state
-      events.push(...out.events)
-    }
-    expect(v(world, 1).chem.solids.some((solid) => solid.speciesId === 'Ag' && solid.mmol > 0)).toBe(true)
-    expect(events.some((event) => event.type === 'precipitation')).toBe(true)
-    expect(evaluateV2Task('silver-mirror', world, { events })!.passed).toBe(true)
-  })
-
-  it('历史记录与规则描述：logContains / 温度事件 / any / not 可读', () => {
-    const history = buildTaskHistory({ logs: [{ text: '观察到白色沉淀' }], events: [{ type: 'gas-evolve', atMs: 1, message: '二氧化碳 生成' }] })
-    expect(history).toMatchObject({ logs: [{ text: '观察到白色沉淀' }] })
-    const task = {
-      id: 'custom',
-      title: '自定义',
-      subtitle: '',
-      goal: '',
-      lesson: 'x',
-      difficulty: '基础' as const,
-      rules: [
-        sim.semantic.logContains('白色沉淀'),
-        sim.semantic.any(sim.semantic.temperatureAtLeast(100), sim.semantic.hasSpecies('CO2', { phase: 'g' })),
-        sim.semantic.not(sim.semantic.hasSpecies('NaCl', { phase: 's' })),
-      ],
-      hints: ['提示'],
-      prepare: () => sim.createWorld('自定义'),
-    }
-    let world = sim.createWorld('自定义')
-    world = sim.applyCommand(world, { type: 'add-vessel', vessel: sim.createVessel('beaker', 1) }).state
-    world = add(world, 1, 'H2O', { volumeMl: 10 }).state
-    const evaluation = evaluateV2Task(task, world, { logs: [{ text: '观察到白色沉淀' }], events: [{ type: 'gas-evolve', atMs: 1, message: '二氧化碳 生成' }, { type: 'temperature-change', atMs: 2, data: { temperatureC: 120 } }] })!
-    expect(evaluation.results.map((item) => item.passed)).toEqual([true, true, true])
-    expect(evaluation.results[0].description).toContain('白色沉淀')
-    expect(evaluation.results[1].description).toContain('100')
-    expect(evaluation.results[2].description).toContain('未满足')
-    expect(describeRule({ type: 'bound', vesselKey: 'flask', requireStand: true })).toContain('铁架台')
-    expect(describeRule({ type: 'all', rules: [sim.semantic.phInRange(6.8, 7.2), sim.semantic.indicatorPresent('phenolphthalein')] })).toContain('pH')
+    // MicroPanel & CrystalDialog render cleanly with real viewers wired in architecture-v2.test.ts
+    expect(htmls[1]).toContain('微观')
+    expect(htmls[2]).toContain('晶体')
+    // ReportDialog works cleanly with no preset courses
+    expect(htmls[4]).toContain('实验报告')
+    expect(htmls[4]).not.toContain('任务完成情况')
   })
 })
 
@@ -320,13 +216,12 @@ describe('v2 插件校验与安装（core-sim 真实接入）', () => {
 
 describe('v2 分享链接与 JSON 导入导出', () => {
   it('exportWorldJSON → importWorldJSON 往返一致，并校验 worldStateSchema', () => {
-    const world = prepareV2Task('gas-prep-co2')!
+    const world = makeSampleWorld('制取二氧化碳')
     const json = exportWorldJSON(world)
     expect(json).toContain('"schemaVersion": 2')
     const imported = importWorldJSON(json)
     expect(imported.ok).toBe(true)
     expect(imported.world?.name).toBe(world.name)
-    expect(imported.world?.taskId).toBe('gas-prep-co2')
     expect(imported.world?.vessels).toHaveLength(world.vessels.length)
     // 紧凑导出同样可导入
     expect(importWorldJSON(exportWorldJSON(world, false)).ok).toBe(true)
@@ -350,12 +245,11 @@ describe('v2 分享链接与 JSON 导入导出', () => {
   })
 
   it('encodeWorldToHash / decodeShareHash / buildShareUrl / readShareFromLocation 往返', () => {
-    const world = prepareV2Task('extraction-iodine')!
+    const world = makeSampleWorld('萃取碘水')
     const hash = encodeWorldToHash(world)
     expect(hash.startsWith('v2=')).toBe(true)
     expect(hash).not.toContain('#')
     expect(decodeShareHash(`#${hash}`)?.name).toBe(world.name)
-    expect(decodeShareHash(hash)?.taskId).toBe('extraction-iodine')
     const link = buildShareUrl(world, 'https://example.com/lab?x=1')
     expect(link.url.startsWith('https://example.com/lab?x=1#v2=')).toBe(true)
     expect(link.tooLong).toBe(false)
@@ -370,7 +264,7 @@ describe('v2 分享链接与 JSON 导入导出', () => {
   })
 
   it('分享只携带实验场景（丢弃采样缓存），打开后 sensors.samples 为空对象', () => {
-    const base = prepareV2Task('acid-base-ph')!
+    const base = makeSampleWorld('酸碱中和')
     const withSamples: WorldState = {
       ...base,
       sensors: { running: true, channels: ['ph:1'], samples: { 'ph:1': [{ t: 0, ph: 1 }, { t: 1000, ph: 7 }] }, capacity: 2000 },
@@ -395,12 +289,11 @@ describe('v2 归档（复用 runtime zhiwei.v2.archives 存储）', () => {
   it('保存 / 列表 / 读取 / 删除归档，并写入共享存储键', () => {
     const { map } = stubStorage()
     expect(archiveStorageAvailable()).toBe(true)
-    const world = prepareV2Task('filtration-salt')!
+    const world = makeSampleWorld('粗盐提纯归档源')
     const meta = saveV2Archive(world, '粗盐提纯归档')
     expect(meta).not.toBeNull()
     expect(meta!.name).toBe('粗盐提纯归档')
     expect(meta!.vesselCount).toBe(world.vessels.length)
-    expect(meta!.taskId).toBe('filtration-salt')
     expect(meta!.timeMs).toBe(world.timeMs)
     const raw = JSON.parse(map.get('zhiwei.v2.archives') ?? '[]')
     expect(Array.isArray(raw)).toBe(true)
@@ -412,10 +305,8 @@ describe('v2 归档（复用 runtime zhiwei.v2.archives 存储）', () => {
     expect(saved[0].id).toBe(meta!.id)
     const record = getV2Archive(meta!.id)
     expect(record?.meta.name).toBe('粗盐提纯归档')
-    expect(record?.world.taskId).toBe('filtration-salt')
     // 归档名写入 world.name（runtime saveArchive 语义）
     expect(openV2Archive(meta!.id)?.name).toBe('粗盐提纯归档')
-    expect(openV2Archive(meta!.id)?.taskId).toBe('filtration-salt')
     // 未命名时使用 world.name
     const second = saveV2Archive(world)
     expect(second?.name).toBe(world.name)
@@ -439,7 +330,7 @@ describe('v2 归档（复用 runtime zhiwei.v2.archives 存储）', () => {
 
 describe('v2 实验报告', () => {
   const buildRichWorld = (): WorldState => {
-    const base = prepareV2Task('acid-base-ph')!
+    const base = makeSampleWorld('酸碱中和实验')
     return {
       ...base,
       notes: '记录：注意 <script>alert(1)</script> 注入测试',
@@ -458,7 +349,7 @@ describe('v2 实验报告', () => {
     }
   }
 
-  it('报告包含实验名称、器材与试剂、操作日志、现象、合规、传感器、任务与结论', () => {
+  it('报告包含实验概述、器材与试剂、反应方程式与现象、合规、传感器与结论', () => {
     const world = buildRichWorld()
     const events: SimEvent[] = [
       { type: 'precipitation', atMs: 600, vesselId: 1, severity: 'info', message: '氯化银 沉淀生成' },
@@ -469,26 +360,23 @@ describe('v2 实验报告', () => {
       { atMs: 500, text: '向烧杯中加入 <b>盐酸</b> 20 mL', severity: 'info' },
       { atMs: 900, text: '开启加热，注意观察气泡', severity: 'warning' },
     ]
-    const task = { id: 'acid-base-ph', title: '酸碱中和与 pH 控制', passed: false, pending: ['溶液 pH 处于 6.8–7.2 之间'] }
-    const report = buildExperimentReport({ world, logs, events, task, generatedAt: 1700000000000 })
+    const report = buildExperimentReport({ world, logs, events, generatedAt: 1700000000000 })
     expect(report.title).toContain('实验报告')
     expect(report.worldName).toBe(world.name)
     expect(report.markdown).toContain('# 知微化学 2.0 · 实验报告')
-    expect(report.markdown).toContain('## 1. 实验目的与任务')
+    expect(report.markdown).toContain('## 1. 实验概述')
     expect(report.markdown).toContain('## 2. 实验器材与试剂')
-    expect(report.markdown).toContain('## 3. 实验步骤与现象记录')
+    expect(report.markdown).toContain('## 3. 反应方程式与现象记录')
     expect(report.markdown).toContain('## 4. 合规与安全记录')
     expect(report.markdown).toContain('## 5. 传感器数据')
-    expect(report.markdown).toContain('## 6. 任务完成情况')
-    expect(report.markdown).toContain('## 7. 实验结论与反思')
-    expect(report.markdown).toContain('酸碱中和与 pH 控制')
+    expect(report.markdown).toContain('## 6. 实验结论与反思')
+    expect(report.markdown).not.toContain('任务完成情况')
     expect(report.markdown).toContain('未佩戴护目镜')
     expect(report.markdown).toContain('沉淀生成 ×1')
     expect(report.markdown).toContain('气泡/气体生成 ×1')
     expect(report.markdown).toContain('CH₃COOH + C₂H₅OH ⇌ CH₃COOC₂H₅ + H₂O')
     expect(report.markdown).toContain('烧杯 · pH')
-    expect(report.markdown).toContain('2 个采样点')
-    expect(report.markdown).toContain('待完成：溶液 pH 处于 6.8–7.2 之间')
+    expect(report.markdown).toContain('2 个数据点')
     expect(report.stats).toMatchObject({ vessels: world.vessels.length, logs: 2, events: 3, compliance: 1, sensorChannels: 2, sensorSamples: 4 })
     expect(reportSummary(report)).toContain('2 条日志')
 
@@ -529,7 +417,7 @@ describe('v2 实验报告', () => {
 
 describe('v2 传感器数据与导出', () => {
   const sensorWorld = (): WorldState => {
-    const base = prepareV2Task('acid-base-ph')!
+    const base = makeSampleWorld()
     return {
       ...base,
       vessels: base.vessels.map((vessel) => (vessel.id === 1 ? { ...vessel, probe: { kind: 'ph' as const, active: true } } : vessel)),
@@ -588,7 +476,7 @@ describe('v2 传感器数据与导出', () => {
     const single = buildSensorChart(world, { channels: ['ph:1'] })
     expect(single.series).toHaveLength(1)
     expect(single.series[0].channel).toBe('ph:1')
-    const empty = buildSensorChart(prepareV2Task('acid-base-ph')!)
+    const empty = buildSensorChart(makeSampleWorld())
     expect(empty.hasData).toBe(false)
     expect(empty.series).toHaveLength(0)
     // 单个采样点也能表达（范围自动扩展）
@@ -618,10 +506,10 @@ describe('v2 传感器数据与导出', () => {
     expect(svg.text).toContain('<polyline')
     expect(svg.text).toContain('ph:1')
     expect(svg.text).toContain('temperature:1')
-    const none = exportSensorText(prepareV2Task('acid-base-ph')!, 'csv')
+    const none = exportSensorText(makeSampleWorld(), 'csv')
     expect(none.ok).toBe(false)
     expect(none.errors[0]).toContain('尚无传感器采样数据')
-    const noneSvg = exportSensorText(prepareV2Task('acid-base-ph')!, 'svg')
+    const noneSvg = exportSensorText(makeSampleWorld(), 'svg')
     expect(noneSvg.ok).toBe(false)
   })
 })

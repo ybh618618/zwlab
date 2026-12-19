@@ -248,18 +248,25 @@ glass(
 )
 
 export const vesselProfile = (key: string) => profiles[key]
-export const lathe = (points: RY[], segments = 28) =>
+export const lathe = (points: RY[], segments = 48) =>
   new LatheGeometry(
     points.map(([r, y]) => new Vector2(r, y)),
     segments,
   )
 export function wallGeometry(profile: Profile) {
-  return lathe([...profile.outer, ...[...profile.inner].reverse()])
+  return lathe([...profile.outer, ...[...profile.inner].reverse()], 48)
 }
 export function innerRadius(profile: Profile, height: number) {
   const next = profile.inner.findIndex((p, i) => i > 0 && p[1] >= height)
   if (next < 0) return profile.inner.at(-1)![0]
   const [r, bottom] = profile.inner[next - 1],
     [s, top] = profile.inner[next]
+  return top === bottom ? s : r + (s - r) * Math.max(0, (height - bottom) / (top - bottom))
+}
+export function outerRadius(profile: Profile, height: number) {
+  const next = profile.outer.findIndex((p, i) => i > 0 && p[1] >= height)
+  if (next < 0) return profile.outer.at(-1)![0]
+  const [r, bottom] = profile.outer[next - 1],
+    [s, top] = profile.outer[next]
   return top === bottom ? s : r + (s - r) * Math.max(0, (height - bottom) / (top - bottom))
 }

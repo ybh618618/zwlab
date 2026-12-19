@@ -130,7 +130,7 @@ export function PluginsDialog() {
     <Modal
       name="plugins"
       title="插件与扩展包"
-      subtitle="声明式 .nblab-pack.json · 校验元素/电荷守恒 · 安装后立即参与 core-sim 反应"
+      subtitle="支持导入扩展试剂与反应规则包 · 自动校验元素与电荷守恒 · 安装后立即生效"
       icon={<Package size={18} />}
       size="xl"
     >
@@ -249,7 +249,7 @@ export function PluginsDialog() {
               </ul>
             )}
             <p className="v2-hint">
-              插件包保存在本机 <code>zhiwei.v2.plugins</code>，下次打开应用时自动恢复并通过 core-sim installPack 重新注册；卸载会调用 clearInstalledPacks 后按剩余包重建规则表。
+              已安装的扩展包保存在本机浏览器中，下次打开实验台会自动恢复；卸载后会自动重建当前反应规则表。
             </p>
           </section>
         </div>

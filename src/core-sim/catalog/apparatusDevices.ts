@@ -162,6 +162,14 @@ device(
   'breath',
   '把哈气图标拖到目标容器，模拟呼出气体中的少量二氧化碳进入容器。',
 )
+device('buretClamp', '滴定管夹', '辅助', 120, 50, 0, 'clamp', '固定在铁架台上，用于夹持酸式或碱式滴定管。')
+device('kipp', '启普发生器', '气体', 176, 310, 500, 'gas', '块状固体与液体反应制气，可随时控制反应启停（如制 H₂、CO₂）。')
+device('ammeter', '电流表', '计量', 120, 120, 0, 'ammeter', '串联在电路中测量原电池或电解池电流。')
+device('voltmeter', '电压表', '计量', 120, 120, 0, 'voltmeter', '并联在电极两端测量原电池电动势。')
+device('saltBridge', '盐桥', '连接', 130, 96, 0, 'saltBridge', '连接两个半电池溶液，构成闭合离子通道。')
+device('buchner', '布氏漏斗', '分离', 130, 150, 0, 'filter', '配合吸滤瓶与滤纸进行减压抽滤。')
+device('uTube', 'U形干燥管', '连接', 140, 180, 50, 'gas', '装入无水 CaCl₂ 或碱石灰，用于干燥或吸收气体。')
+device('cobaltGlass', '蓝钴玻璃片', '检验', 110, 90, 0, 'flame', '透过蓝色钴玻璃观察钾元素的紫色焰色，滤除钠黄光干扰。')
 export const groups = [...new Set(Object.values(devices).map((d) => d.group))]
 
 // Virtual accident capabilities, independent of rendering and geometry.

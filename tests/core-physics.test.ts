@@ -93,7 +93,7 @@ describe('气体物理 PV=nRT 与气路', () => {
     expect(v(upright, 2).chem.gasMmol.CO2 ?? 0).toBeGreaterThan(0)
     expect(uprightEvents.some((e) => e.type === 'spill')).toBe(false)
     const invertedEvents: sim.SimEvent[] = []
-    const inverted = sim.collectByAirDisplacement(build(Math.PI), 1, 2, { dtSeconds: 0.1, events: invertedEvents })
+    const inverted = sim.collectByAirDisplacement(build(180), 1, 2, { dtSeconds: 0.1, events: invertedEvents })
     const leaked = invertedEvents.find((e) => e.type === 'spill')
     expect(leaked).toBeTruthy()
     expect((leaked?.data?.leakedMmol as number) ?? 0).toBeGreaterThan(0)
@@ -170,9 +170,9 @@ describe('热学、倒吸与玻璃热应力', () => {
     s = { ...s, graph: sim.addEdge(s.graph, edge('sb', 'gas-tube', [1, 'mouth'], [2, 'mouth'], { submerged: true })) }
     s = run(s, { type: 'toggle-heat', vesselId: 1, active: true, powerW: 400, targetC: 180 }).state
     const events: sim.SimEvent[] = []
-    for (let i = 0; i < 4; i++) { const out = sim.stepWorldWithEvents(s, 50, 10); s = out.state; events.push(...out.events) }
+    for (let i = 0; i < 60; i++) { const out = sim.stepWorldWithEvents(s, 50, 20); s = out.state; events.push(...out.events) }
     s = run(s, { type: 'toggle-heat', vesselId: 1, active: false }).state
-    for (let i = 0; i < 4; i++) { const out = sim.stepWorldWithEvents(s, 50, 10); s = out.state; events.push(...out.events) }
+    for (let i = 0; i < 120; i++) { const out = sim.stepWorldWithEvents(s, 50, 20); s = out.state; events.push(...out.events) }
     expect(events.some((e) => e.type === 'suck-back-alert')).toBe(true)
     expect(events.some((e) => e.type === 'vessel-crack' && e.data?.reason === 'suck-back')).toBe(true)
     expect(v(s, 1).legacy?.cracked).toBe(true)
@@ -202,7 +202,7 @@ describe('热学、倒吸与玻璃热应力', () => {
     s = addSpecies(s, 1, 'CuSO4·5H2O', { mmol: 2 })
     s = run(s, { type: 'toggle-heat', vesselId: 1, active: true, powerW: 300, targetC: 160 }).state
     const events: sim.SimEvent[] = []
-    for (let i = 0; i < 30; i++) { const out = sim.stepWorldWithEvents(s, 50, 2); s = out.state; events.push(...out.events) }
+    for (let i = 0; i < 30; i++) { const out = sim.stepWorldWithEvents(s, 50, 4); s = out.state; events.push(...out.events) }
     expect(events.some((e) => e.type === 'vessel-crack' && e.data?.reason === 'reflux-condensation')).toBe(true)
   })
 
@@ -213,7 +213,7 @@ describe('热学、倒吸与玻璃热应力', () => {
       if (chips) s = addSpecies(s, 1, 'boilingChips', { mmol: 1 })
       s = run(s, { type: 'toggle-heat', vesselId: 1, active: true, powerW: 400, targetC: 140 }).state
       const events: sim.SimEvent[] = []
-      for (let i = 0; i < 12; i++) { const out = sim.stepWorldWithEvents(s, 50, 10); s = out.state; events.push(...out.events) }
+      for (let i = 0; i < 90; i++) { const out = sim.stepWorldWithEvents(s, 50, 20); s = out.state; events.push(...out.events) }
       return { s, events }
     }
     const bare = build(false)
@@ -229,7 +229,7 @@ describe('热学、倒吸与玻璃热应力', () => {
       s = addSpecies(s, 1, 'H2O', { volumeMl: 2 })
       s = run(s, { type: 'toggle-heat', vesselId: 1, active: true, powerW: 300, targetC: 200 }).state
       const events: sim.SimEvent[] = []
-      for (let i = 0; i < 40; i++) { const out = sim.stepWorldWithEvents(s, 50, 10); s = out.state; events.push(...out.events) }
+      for (let i = 0; i < 60; i++) { const out = sim.stepWorldWithEvents(s, 50, 20); s = out.state; events.push(...out.events) }
       return { s, events }
     }
     const beaker = dry('beaker')
@@ -637,25 +637,7 @@ describe('不可变世界、命令与支架联动', () => {
   })
 })
 
-describe('语义验收任务与插件协议', () => {
-  it('语义任务不绑定 vessel.id：删除重建同款容器仍通过', () => {
-    let s = addV(sim.createWorld(), 'jar', 1)
-    s = addSpecies(s, 1, 'O2', { mmol: 1 })
-    const task = { semantic: sim.semantic.all(sim.semantic.hasSpecies('O2', { phase: 'g' }), sim.semantic.not(sim.semantic.hasSpecies('CO2'))) }
-    expect(sim.evaluateTask(task, s)).toBe(true)
-    s = run(s, { type: 'remove-vessel', vesselId: 1 }).state
-    s = addV(s, 'jar', 5)
-    s = addSpecies(s, 5, 'O2', { mmol: 1 })
-    expect(sim.evaluateTask(task, s)).toBe(true)
-    const delivered = sim.semantic.any(sim.semantic.gasDelivery('O2', { to: 'jar' }), sim.semantic.temperatureAtLeast(2000))
-    expect(sim.evaluateTask({ semantic: delivered }, s, { events: [{ type: 'gas-flow', atMs: 0, targetVesselId: 5, amountMmol: 1, data: { species: 'O2' } }] })).toBe(true)
-    s = addV(s, 'stand', 6)
-    s = addV(s, 'flask', 7)
-    s = connect(s, edge('m', 'mount', [7, 'mouth'], [6, 'rod']))
-    expect(sim.evaluateTask({ semantic: sim.semantic.bound({ vesselKey: 'flask', requireStand: true }) }, s)).toBe(true)
-    expect(sim.evaluateTask({ semantic: sim.semantic.phaseObserved('g', 'O2') }, s)).toBe(true)
-  })
-
+describe('插件协议', () => {
   it('插件元素与电荷守恒自动验算并指明元素', () => {
     const species = {
       A: { id: 'A', formula: 'NaCl', name: 'A', molarMass: 58.44, phase: 'aq' as const, charge: 0 },

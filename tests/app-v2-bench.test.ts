@@ -14,12 +14,15 @@ import {
   benchActionState,
   benchBaseScale,
   clamp,
+  computeSnapTarget,
   defaultView,
   deleteTargets,
   dragVesselPosition,
   edgeKindLabel,
   edgeLabel,
   effectiveView,
+  findPourTarget,
+  findToolTarget,
   formatClock,
   formatMl,
   freeSpotFor,
@@ -46,6 +49,7 @@ import {
   vesselHasLiquid,
   vesselLiquidVolume,
   vesselPortsFor,
+  worldFromClientPoint,
   zoomViewAt,
 } from '../src/app-v2/bench/model'
 
@@ -256,13 +260,17 @@ describe('vessel summaries and action gating', () => {
     const beaker = benchActionState(world, [1])
     expect(beaker.target?.id).toBe(1)
     expect(beaker.canHeat).toBe(true)
-    expect(beaker.canSeal).toBe(true)
+    expect(beaker.canSeal).toBe(false)
     expect(beaker.canWeigh).toBe(true)
     expect(beaker.canShake).toBe(false)
     expect(beaker.canDrain).toBe(false)
     expect(beaker.heating).toBe(false)
     expect(beaker.sealed).toBe(false)
     expect(beaker.canFilter).toBe(false)
+
+    // Real sealable containers (flask / reagent bottle) allow sealing.
+    expect(benchActionState(world, [4]).canSeal).toBe(true)
+    expect(benchActionState(worldWith(['bottle', 10]), [10]).canSeal).toBe(true)
 
     // Heat source vessels can be toggled directly; jar is not heatable.
     const jar = benchActionState(world, [2])
@@ -450,3 +458,129 @@ describe('ports, connections and labels', () => {
     expect(makeEdgeId(from, to, 'gas-tube', [a, `${a}-2`])).toBe(`${a}-3`)
   })
 })
+
+describe('NB direct manipulation helpers', () => {
+  it('worldFromClientPoint maps viewport coordinates into clamped snapped bench coords', () => {
+    const rect = { left: 100, top: 50, width: 800, height: 600 }
+    const eff = { x: 0, y: 0, zoom: 1 }
+    // Center of rect maps to (0, 0), clamped vertically to BENCH_Y_MIN
+    const center = worldFromClientPoint(500, 350, rect, eff)
+    expect(center.x).toBe(0)
+    expect(center.y).toBe(BENCH_Y_MIN)
+    // Interior point inside bounds maps cleanly and snaps to 5px grid
+    const inside = worldFromClientPoint(552, 431, rect, eff)
+    expect(inside.x).toBe(50)
+    expect(inside.y).toBe(80)
+    expect(inside.x % 5).toBe(0)
+    expect(inside.y % 5).toBe(0)
+    // Far right/top clamps cleanly to bench bounds
+    const far = worldFromClientPoint(9999, -9999, rect, eff)
+    expect(far.x).toBe(BENCH_X_MAX)
+    expect(far.y).toBe(BENCH_Y_MIN)
+  })
+
+  it('computeSnapTarget snaps vessels onto supports, filter paper into funnel, and heat beneath vessels', () => {
+    const w1 = worldWith(['tripod', 1, 0, 120], ['beaker', 2, 200, 120])
+    const onTripod = computeSnapTarget(w1, { id: 2, key: 'beaker' }, 8, 55)
+    expect(onTripod).not.toBeNull()
+    expect(onTripod!.targetId).toBe(1)
+    expect(onTripod!.edgeKind).toBe('mount')
+    expect(onTripod!.x).toBe(0)
+    expect(onTripod!.y).toBeLessThan(120)
+
+    const w2 = worldWith(['funnel', 1, -40, 90])
+    const paperSnap = computeSnapTarget(w2, { id: -1, key: 'paper' }, -35, 35)
+    expect(paperSnap).not.toBeNull()
+    expect(paperSnap!.targetId).toBe(1)
+    expect(paperSnap!.edgeKind).toBe('mount')
+
+    const w3 = worldWith(['beaker', 1, 60, 40])
+    const lampUnder = computeSnapTarget(w3, { id: -1, key: 'lamp' }, 64, 120)
+    expect(lampUnder).not.toBeNull()
+    expect(lampUnder!.targetId).toBe(1)
+    expect(lampUnder!.edgeKind).toBe('mount')
+
+    const farAway = computeSnapTarget(w1, { id: 2, key: 'beaker' }, 320, 120)
+    expect(farAway).toBeNull()
+  })
+
+  it('findPourTarget detects open receiving vessels and ignores sealed/empty/tool sources', () => {
+    let world = worldWith(['beaker', 1, -120, 100], ['flask', 2, 60, 100], ['bottle', 3, 200, 100])
+    world = run(world, { type: 'add-species', vesselId: 1, speciesId: 'H2O', volumeMl: 80 })
+    world = run(world, { type: 'seal-vessel', vesselId: 3, sealed: true })
+
+    const src = vessel(world, 1)
+    const empty = vessel(world, 2)
+    // Pouring liquid beaker over open flask detects target
+    const hit = findPourTarget(world, src, 65, 25)
+    expect(hit?.target.id).toBe(2)
+    // Sealed bottle cannot receive pours
+    expect(findPourTarget(world, src, 200, 25)).toBeNull()
+    // Empty source cannot pour
+    expect(findPourTarget(world, empty, -120, 25)).toBeNull()
+
+    // Solid powder source (mortar with NaCl:s) is also pourable
+    world = run(world, { type: 'add-vessel', vessel: createVessel('mortar', 4, -220, 100) })
+    world = run(world, { type: 'add-species', vesselId: 4, speciesId: 'NaCl:s', mmol: 10 })
+    const solidHit = findPourTarget(world, vessel(world, 4), 60, 25)
+    expect(solidHit?.target.id).toBe(2)
+  })
+
+  it('findToolTarget matches lab tools onto compatible vessels and skips cobaltGlass', () => {
+    let world = worldWith(
+      ['beaker', 1, 0, 100],
+      ['lamp', 2, 140, 100],
+      ['matchstick', 3, -100, 100],
+      ['rod', 4, -180, 100],
+      ['ph', 5, -240, 100],
+      ['cobaltGlass', 6, -300, 100],
+    )
+    world = run(world, { type: 'add-species', vesselId: 1, speciesId: 'H2O', volumeMl: 50 })
+
+    // Matchstick ignites alcohol lamp
+    const ignite = findToolTarget(world, vessel(world, 3), 142, 60)
+    expect(ignite?.target.id).toBe(2)
+    expect(ignite?.label).toBeTruthy()
+
+    // Glass rod stirs liquid beaker
+    const stirHit = findToolTarget(world, vessel(world, 4), 4, 40)
+    expect(stirHit?.target.id).toBe(1)
+
+    // pH probe attaches to liquid beaker
+    const phHit = findToolTarget(world, vessel(world, 5), 0, 50)
+    expect(phHit?.target.id).toBe(1)
+
+    // cobaltGlass is click-to-toggle, never drag-drop tool target
+    expect(findToolTarget(world, vessel(world, 6), 0, 50)).toBeNull()
+  })
+
+  it('starter acid-base titration kit edges and reagents are valid in core-sim', () => {
+    let world = worldWith(
+      ['stand', 1, -45, 210],
+      ['buretClamp', 2, -10, 5],
+      ['buret', 3, 20, 20],
+      ['flask', 4, 20, 210],
+    )
+    world = run(world, {
+      type: 'connect-port',
+      edge: { id: 'edge-mount-1-2', kind: 'mount', sealed: false, from: { vesselId: 1, portId: 'rod' }, to: { vesselId: 2, portId: 'arm' } },
+    })
+    world = run(world, {
+      type: 'connect-port',
+      edge: { id: 'edge-mount-2-3', kind: 'mount', sealed: false, from: { vesselId: 2, portId: 'grip' }, to: { vesselId: 3, portId: 'mouth' } },
+    })
+    world = run(world, { type: 'add-species', vesselId: 3, speciesId: 'H2O', volumeMl: 25 })
+    world = run(world, { type: 'add-species', vesselId: 3, speciesId: 'HCl', mmol: 2.5 })
+    world = run(world, { type: 'add-species', vesselId: 4, speciesId: 'H2O', volumeMl: 20 })
+    world = run(world, { type: 'add-species', vesselId: 4, speciesId: 'NaOH', mmol: 2 })
+    world = run(world, { type: 'add-indicator', vesselId: 4, indicator: 'phenol', mmol: 0.02 })
+    world = run(world, {
+      type: 'connect-port',
+      edge: { id: 'edge-liquid-drop-3-4', kind: 'liquid-drop', sealed: false, from: { vesselId: 3, portId: 'tip' }, to: { vesselId: 4, portId: 'mouth' } },
+    })
+    expect(world.graph.edges).toHaveLength(3)
+    expect(vesselLiquidVolume(vessel(world, 3))).toBeCloseTo(25, 1)
+    expect(vesselLiquidVolume(vessel(world, 4))).toBeCloseTo(20, 1)
+  })
+})
+

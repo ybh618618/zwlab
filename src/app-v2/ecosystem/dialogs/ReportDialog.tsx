@@ -3,7 +3,6 @@ import { Copy, Download, FileText, Printer, RefreshCw } from 'lucide-react'
 import { useV2 } from '../../state/store'
 import { Modal } from './Modal'
 import { buildExperimentReport, reportFileName, reportSummary, type ExperimentReport } from '../report'
-import { activeV2Task, evaluateV2Task } from '../tasks'
 import { copyText, downloadTextFile, formatDateTime, printHTML } from '../dom'
 import { loadV2Extras } from '../settings'
 
@@ -11,18 +10,15 @@ interface ReportSnapshot {
   report: ExperimentReport
 }
 
-/** Capture the current store world/logs/events into an immutable report snapshot. */
+/** Capture the current experiment state/logs/events into an immutable report snapshot. */
 function makeSnapshot(): ReportSnapshot {
   const state = useV2.getState()
-  const { world, logs, events, past } = state
+  const { world, logs, events } = state
   const extras = loadV2Extras()
-  const task = activeV2Task(world)
-  const evaluation = task ? evaluateV2Task(task, world, { logs: logs.map((entry) => ({ text: entry.text })), events, states: [...past, world] }) : null
   const report = buildExperimentReport({
     world,
     logs: logs.map((entry) => ({ atMs: entry.atMs, text: entry.text, severity: entry.severity })),
     events,
-    task: task && evaluation ? { id: task.id, title: task.title, passed: evaluation.passed, pending: evaluation.pending.map((item) => item.description) } : null,
     equationSymbols: extras.equationSymbols,
     scientificNotation: extras.scientificNotation,
   })
@@ -61,7 +57,7 @@ export function ReportDialog() {
     <Modal
       name="report"
       title="实验报告"
-      subtitle="内容来自当前 WorldState、操作日志、合规记录、传感器数据与课程任务评估"
+      subtitle="自动汇总器材、试剂、反应方程式、现象记录、安全合规与传感器数据"
       icon={<FileText size={18} />}
       size="lg"
     >

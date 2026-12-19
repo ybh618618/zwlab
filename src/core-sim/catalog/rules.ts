@@ -171,7 +171,17 @@ function convertLegacyRule(r: (typeof LEGACY_RULES)[number]): ReactionRuleV2 {
   const hasConcAcid = ['HCl:conc', 'HNO3:conc', 'H2SO4:conc'].some((id) => id in r.lhs)
   const trigger = r.trigger
   const requiresElectrolysis = trigger === '通电' || (trigger === '工业条件' && r.effects.electrodes)
-  const minTempC = trigger === '加热' ? 60 : trigger === '高温' ? 250 : trigger === '工业条件' ? 300 : undefined
+  let minTempC = trigger === '加热' ? 60 : trigger === '高温' ? 250 : trigger === '工业条件' ? 300 : undefined
+  let medium = mediumForLegacy(r)
+  // Calibrate realistic reaction temperatures for classic high-temp decompositions and hot conc. acid oxidation.
+  if (Object.keys(r.lhs).length === 1 && 'KMnO4:s' in r.lhs) minTempC = Math.max(minTempC ?? 0, 220)
+  if (Object.keys(r.lhs).length === 1 && 'KClO3:s' in r.lhs) minTempC = Math.max(minTempC ?? 0, r.cat === 'MnO2' ? 180 : 350)
+  if (Object.keys(r.lhs).length === 1 && 'CaCO3' in r.lhs) minTempC = Math.max(minTempC ?? 0, 850)
+  if (Object.keys(r.lhs).length === 1 && 'HgO' in r.lhs) minTempC = Math.max(minTempC ?? 0, 400)
+  if (Object.keys(r.lhs).length === 1 && 'NH4Cl:s' in r.lhs) minTempC = Math.max(minTempC ?? 0, 300)
+  if (('Cu' in r.lhs || 'Cu:powder' in r.lhs) && 'H2SO4:conc' in r.lhs) minTempC = Math.max(minTempC ?? 0, 120)
+  // Dry halogenation/combustion of metals in chlorine gas proceeds without water.
+  if (('Cu' in r.lhs || 'Cu:powder' in r.lhs || 'Na' in r.lhs) && 'Cl2' in r.lhs) medium = 'any'
   const rule: ReactionRuleV2 = {
     id,
     category,
@@ -187,7 +197,7 @@ function convertLegacyRule(r: (typeof LEGACY_RULES)[number]): ReactionRuleV2 {
     activationFactor: activationFor(trigger),
     deltaH_kJPerMol: estimateDeltaH(r, category),
     ...(Object.keys(hints).length ? { observationHints: hints } : {}),
-    medium: mediumForLegacy(r),
+    medium,
     equation: r.eq,
   }
   return rule
@@ -249,6 +259,7 @@ export const ORGANIC_RULES: ReactionRuleV2[] = [
   organic('ethylene.permanganate.acidic', { C2H4: 5, KMnO4: 12, H2SO4: 18 }, { CO2: 10, MnSO4: 12, K2SO4: 6, H2O: 28 }, { minTempC: 25, baseRate: 3, deltaH_kJPerMol: -600, medium: 'aq' }),
   organic('acetylene.combustion', { C2H2: 2, O2: 5 }, { CO2: 4, H2O: 2 }, { category: 'combustion', requiresIgnition: true, baseRate: 8, deltaH_kJPerMol: -2600, medium: 'any' }),
   organic('acetylene.bromination', { C2H2: 1, 'Br2:aq': 2 }, { C2H2Br4: 1 }, { baseRate: 4, deltaH_kJPerMol: -250, medium: 'aq' }),
+  organic('acetylene.bromination.ccl4', { C2H2: 1, 'Br2:CCl4': 2 }, { C2H2Br4: 1 }, { baseRate: 4, deltaH_kJPerMol: -250, medium: 'org' }),
   organic('acetylene.hydration', { C2H2: 1, H2O: 1 }, { CH3CHO: 1 }, { catalyst: ['H2SO4'], minTempC: 80, baseRate: 0.6, activationFactor: 1.8, deltaH_kJPerMol: -150, medium: 'aq' }),
   organic('acetylene.hydrochlorination', { C2H2: 1, 'HCl:g': 1 }, { C2H3Cl: 1 }, { baseRate: 3, deltaH_kJPerMol: -100, medium: 'any' }),
   organic('calcium-carbide.acetylene', { CaC2: 1, H2O: 2 }, { C2H2: 1, 'Ca(OH)2': 1 }, { baseRate: 5, deltaH_kJPerMol: -130, medium: 'aq' }),
@@ -268,7 +279,7 @@ export const ORGANIC_RULES: ReactionRuleV2[] = [
   // Alcohols
   organic('ethanol.combustion', { C2H5OH: 1, O2: 3 }, { CO2: 2, H2O: 3 }, { category: 'combustion', requiresIgnition: true, baseRate: 8, deltaH_kJPerMol: -1367, medium: 'any' }),
   organic('ethanol.catalytic-oxidation', { C2H5OH: 2, O2: 1 }, { CH3CHO: 2, H2O: 2 }, { catalyst: ['Cu', 'Ag'], minTempC: 180, baseRate: 0.8, activationFactor: 1.9, deltaH_kJPerMol: -484, medium: 'any' }),
-  organic('ethanol.oxidation.acid', { C2H5OH: 1, O2: 1 }, { CH3COOH: 1, H2O: 1 }, { catalyst: ['KMnO4'], minTempC: 40, baseRate: 0.4, activationFactor: 1.6, deltaH_kJPerMol: -450, medium: 'aq' }),
+  organic('ethanol.oxidation.acid', { C2H5OH: 5, KMnO4: 4, H2SO4: 6 }, { CH3COOH: 5, MnSO4: 4, K2SO4: 2, H2O: 11 }, { minTempC: 25, baseRate: 2.5, activationFactor: 1.4, deltaH_kJPerMol: -1500, medium: 'aq' }),
   organic('ethanol.sodium', { C2H5OH: 2, Na: 2 }, { C2H5ONa: 2, H2: 1 }, { baseRate: 3, deltaH_kJPerMol: -180, medium: 'l' }),
   organic('ethanol.dehydration', { C2H5OH: 1 }, { C2H4: 1, H2O: 1 }, { catalyst: ['H2SO4:conc'], minTempC: 170, baseRate: 0.4, activationFactor: 2.0, deltaH_kJPerMol: 45, medium: 'l' }),
   organic('ethanol.etherification', { C2H5OH: 2 }, { C2H5OC2H5: 1, H2O: 1 }, { catalyst: ['H2SO4:conc'], minTempC: 140, maxTempC: 160, baseRate: 0.3, activationFactor: 1.9, deltaH_kJPerMol: -25, medium: 'l' }),
@@ -276,7 +287,7 @@ export const ORGANIC_RULES: ReactionRuleV2[] = [
   organic('methanol.combustion', { CH3OH: 2, O2: 3 }, { CO2: 2, H2O: 4 }, { category: 'combustion', requiresIgnition: true, baseRate: 8, deltaH_kJPerMol: -1452, medium: 'any' }),
   organic('methanol.oxidation', { CH3OH: 2, O2: 1 }, { HCHO: 2, H2O: 2 }, { catalyst: ['Cu', 'Ag'], minTempC: 250, baseRate: 0.8, activationFactor: 1.9, deltaH_kJPerMol: -310, medium: 'any' }),
   organic('methanol.sodium', { CH3OH: 2, Na: 2 }, { CH3ONa: 2, H2: 1 }, { baseRate: 3, deltaH_kJPerMol: -170, medium: 'l' }),
-  // Aldehydes / ketone
+  // Aldehydes / ketone / oxalic acid
   organic('acetaldehyde.silver-mirror', { CH3CHO: 1, 'Ag(NH3)2OH': 2 }, { CH3COONH4: 1, Ag: 2, NH3: 3, H2O: 1 }, { minTempC: 50, baseRate: 2, activationFactor: 1.4, deltaH_kJPerMol: -300, medium: 'aq', observationHints: { coating: true } }),
   organic('formaldehyde.silver-mirror', { HCHO: 1, 'Ag(NH3)2OH': 2 }, { HCOONH4: 1, Ag: 2, NH3: 3, H2O: 1 }, { minTempC: 50, baseRate: 2, activationFactor: 1.4, deltaH_kJPerMol: -280, medium: 'aq', observationHints: { coating: true } }),
   organic('glucose.silver-mirror', { C6H12O6: 1, 'Ag(NH3)2OH': 2 }, { C6H15NO7: 1, Ag: 2, NH3: 3, H2O: 1 }, { minTempC: 50, baseRate: 1.2, activationFactor: 1.4, deltaH_kJPerMol: -300, medium: 'aq', observationHints: { coating: true } }),
@@ -284,12 +295,14 @@ export const ORGANIC_RULES: ReactionRuleV2[] = [
   organic('formaldehyde.fehlings', { HCHO: 1, 'Cu(OH)2': 4, NaOH: 2 }, { Na2CO3: 1, Cu2O: 2, H2O: 6 }, { minTempC: 60, baseRate: 2, activationFactor: 1.4, deltaH_kJPerMol: -400, medium: 'aq' }),
   organic('glucose.fehlings', { C6H12O6: 1, 'Cu(OH)2': 2 }, { C6H12O7: 1, Cu2O: 1, H2O: 2 }, { minTempC: 60, baseRate: 1.2, activationFactor: 1.4, deltaH_kJPerMol: -250, medium: 'aq' }),
   organic('acetaldehyde.oxidation', { CH3CHO: 2, O2: 1 }, { CH3COOH: 2 }, { catalyst: ['MnO2'], baseRate: 1, activationFactor: 1.5, deltaH_kJPerMol: -350, medium: 'aq' }),
+  organic('acetaldehyde.permanganate.acidic', { CH3CHO: 5, KMnO4: 2, H2SO4: 3 }, { CH3COOH: 5, MnSO4: 2, K2SO4: 1, H2O: 3 }, { minTempC: 25, baseRate: 3, activationFactor: 1.4, deltaH_kJPerMol: -1000, medium: 'aq' }),
+  organic('oxalic-acid.permanganate.acidic', { C2H2O4: 5, KMnO4: 2, H2SO4: 3 }, { CO2: 10, MnSO4: 2, K2SO4: 1, H2O: 8 }, { minTempC: 25, baseRate: 2, activationFactor: 1.5, deltaH_kJPerMol: -900, medium: 'aq' }),
   organic('acetaldehyde.hydrogenation', { CH3CHO: 1, H2: 1 }, { C2H5OH: 1 }, { catalyst: ['Ni'], minTempC: 80, baseRate: 1.2, deltaH_kJPerMol: -69, medium: 'any', reversible: { logK25: 9, deltaH_kJ: -69 } }),
   organic('acetaldehyde.iodoform', { CH3CHO: 1, I2: 3, NaOH: 4 }, { CHI3: 1, HCOONa: 1, NaI: 3, H2O: 3 }, { minTempC: 50, baseRate: 0.6, activationFactor: 1.6, deltaH_kJPerMol: -250, medium: 'aq' }),
   organic('acetone.iodoform', { CH3COCH3: 1, I2: 3, NaOH: 4 }, { CHI3: 1, CH3COONa: 1, NaI: 3, H2O: 3 }, { minTempC: 50, baseRate: 0.6, activationFactor: 1.6, deltaH_kJPerMol: -250, medium: 'aq' }),
   // Carboxylic acids & esters
-  organic('acetic-acid.esterification', { CH3COOH: 1, C2H5OH: 1 }, { CH3COOC2H5: 1, H2O: 1 }, { catalyst: ['H2SO4:conc'], minTempC: 80, baseRate: 0.3, activationFactor: 1.7, deltaH_kJPerMol: -8, medium: 'l', reversible: { logK25: -0.3, deltaH_kJ: -8 } }),
-  organic('ethyl-acetate.hydrolysis.acid', { CH3COOC2H5: 1, H2O: 1 }, { CH3COOH: 1, C2H5OH: 1 }, { catalyst: ['H2SO4'], minTempC: 80, baseRate: 0.3, activationFactor: 1.7, deltaH_kJPerMol: 8, medium: 'l', reversible: { logK25: 0.3, deltaH_kJ: 8 } }),
+  organic('acetic-acid.esterification', { CH3COOH: 1, C2H5OH: 1 }, { CH3COOC2H5: 1, H2O: 1 }, { catalyst: ['H2SO4:conc'], minTempC: 80, baseRate: 0.3, activationFactor: 1.7, deltaH_kJPerMol: -8, medium: 'l', reversible: { logK25: 0.60, deltaH_kJ: -8 } }),
+  organic('ethyl-acetate.hydrolysis.acid', { CH3COOC2H5: 1, H2O: 1 }, { CH3COOH: 1, C2H5OH: 1 }, { catalyst: ['H2SO4'], minTempC: 80, baseRate: 0.3, activationFactor: 1.7, deltaH_kJPerMol: 8, medium: 'l', reversible: { logK25: -0.60, deltaH_kJ: 8 } }),
   organic('ethyl-acetate.hydrolysis.base', { CH3COOC2H5: 1, NaOH: 1 }, { CH3COONa: 1, C2H5OH: 1 }, { minTempC: 60, baseRate: 1.5, activationFactor: 1.5, deltaH_kJPerMol: -60, medium: 'aq' }),
   organic('methyl-acetate.hydrolysis.base', { CH3COOCH3: 1, NaOH: 1 }, { CH3COONa: 1, CH3OH: 1 }, { minTempC: 60, baseRate: 1.5, activationFactor: 1.5, deltaH_kJPerMol: -60, medium: 'aq' }),
   organic('acetic-acid.carbonate', { CH3COOH: 2, Na2CO3: 1 }, { CH3COONa: 2, H2O: 1, CO2: 1 }, { baseRate: 30, deltaH_kJPerMol: -90, medium: 'aq' }),
@@ -304,7 +317,7 @@ export const ORGANIC_RULES: ReactionRuleV2[] = [
   organic('phenol.sodium-carbonate', { C6H5OH: 1, Na2CO3: 1 }, { C6H5ONa: 1, NaHCO3: 1 }, { baseRate: 10, deltaH_kJPerMol: -20, medium: 'aq' }),
   organic('phenol.sodium', { C6H5OH: 2, Na: 2 }, { C6H5ONa: 2, H2: 1 }, { baseRate: 3, deltaH_kJPerMol: -150, medium: 'l' }),
   // Sugars / starch / protein / oil
-  organic('glucose.fermentation', { C6H12O6: 1 }, { C2H5OH: 2, CO2: 2 }, { minTempC: 20, maxTempC: 45, baseRate: 0.2, activationFactor: 1.4, deltaH_kJPerMol: -69, medium: 'aq' }),
+  organic('glucose.fermentation', { C6H12O6: 1 }, { C2H5OH: 2, CO2: 2 }, { catalyst: ['yeast'], minTempC: 20, maxTempC: 45, baseRate: 0.2, activationFactor: 1.4, deltaH_kJPerMol: -69, medium: 'aq' }),
   organic('glucose.combustion', { C6H12O6: 1, O2: 6 }, { CO2: 6, H2O: 6 }, { category: 'combustion', requiresIgnition: true, baseRate: 4, deltaH_kJPerMol: -2800, medium: 'any' }),
   organic('sucrose.hydrolysis', { C12H22O11: 1, H2O: 1 }, { C6H12O6: 1, 'C6H12O6:fructose': 1 }, { catalyst: ['H2SO4'], minTempC: 80, baseRate: 0.4, activationFactor: 1.7, deltaH_kJPerMol: -15, medium: 'aq' }),
   organic('starch.iodine', { starch: 1, 'I2:aq': 1 }, { 'starch-I2': 1 }, { baseRate: 20, deltaH_kJPerMol: -10, medium: 'aq' }),
@@ -317,7 +330,86 @@ export const ORGANIC_RULES: ReactionRuleV2[] = [
   organic('fresh-copper-hydroxide.prepare', { CuSO4: 1, NaOH: 2 }, { 'Cu(OH)2': 1, Na2SO4: 1 }, { category: 'precipitation', baseRate: 80, deltaH_kJPerMol: -50, medium: 'aq' }),
 ]
 
-export const RULES_V2: ReactionRuleV2[] = [...legacy, ...ORGANIC_RULES]
+/** Additional classic inorganic reactions & equilibria not present in the legacy snapshot. */
+export const CLASSIC_INORGANIC_RULES: ReactionRuleV2[] = [
+  {
+    id: uniqueId('classic.kclo3.decomp.uncatalyzed'),
+    category: 'decomposition',
+    lhs: { 'KClO3:s': 2 },
+    rhs: { 'KCl:s': 2, O2: 3 },
+    minTempC: 350,
+    baseRate: 0.5,
+    activationFactor: 2.2,
+    deltaH_kJPerMol: -90,
+    medium: 'any',
+    equation: '2KClO₃ → 2KCl + 3O₂↑（高温）',
+  },
+  {
+    id: uniqueId('classic.thermite'),
+    category: 'redox',
+    lhs: { Al: 2, Fe2O3: 1 },
+    rhs: { Fe: 2, Al2O3: 1 },
+    minTempC: 800,
+    requiresIgnition: true,
+    baseRate: 6,
+    activationFactor: 2.0,
+    deltaH_kJPerMol: -852,
+    medium: 'any',
+    equation: '2Al + Fe₂O₃ → 2Fe + Al₂O₃（铝热反应）',
+  },
+  {
+    id: uniqueId('classic.thermite.powder'),
+    category: 'redox',
+    lhs: { 'Al:powder': 2, Fe2O3: 1 },
+    rhs: { Fe: 2, Al2O3: 1 },
+    minTempC: 800,
+    requiresIgnition: true,
+    baseRate: 8,
+    activationFactor: 2.0,
+    deltaH_kJPerMol: -852,
+    medium: 'any',
+    equation: '2Al + Fe₂O₃ → 2Fe + Al₂O₃（铝热反应）',
+  },
+  {
+    id: uniqueId('classic.no2.dimerization'),
+    category: 'redox',
+    lhs: { NO2: 2 },
+    rhs: { N2O4: 1 },
+    baseRate: 15,
+    activationFactor: 0.6,
+    deltaH_kJPerMol: -57,
+    reversible: { logK25: 0.8, deltaH_kJ: -57 },
+    medium: 'any',
+    equation: '2NO₂ ⇌ N₂O₄',
+  },
+  {
+    id: uniqueId('classic.fecl3.hydrolysis'),
+    category: 'decomposition',
+    lhs: { FeCl3: 1, H2O: 3 },
+    rhs: { 'Fe(OH)3': 1, HCl: 3 },
+    minTempC: 95,
+    baseRate: 0.6,
+    activationFactor: 1.5,
+    deltaH_kJPerMol: 40,
+    medium: 'aq',
+    equation: 'FeCl₃ + 3H₂O ⇌ Fe(OH)₃(胶体) + 3HCl（沸水）',
+  },
+  {
+    id: uniqueId('classic.iodine.sublimation'),
+    category: 'decomposition',
+    lhs: { I2: 1 },
+    rhs: { 'I2:g': 1 },
+    minTempC: 60,
+    baseRate: 2.0,
+    activationFactor: 1.8,
+    deltaH_kJPerMol: 62,
+    reversible: { logK25: -3.5, deltaH_kJ: 62 },
+    medium: 'any',
+    equation: 'I₂(s) ⇌ I₂(g)（升华）',
+  },
+]
+
+export const RULES_V2: ReactionRuleV2[] = [...legacy, ...ORGANIC_RULES, ...CLASSIC_INORGANIC_RULES]
 
 const RULE_MAP = new Map(RULES_V2.map((r) => [r.id, r]))
 

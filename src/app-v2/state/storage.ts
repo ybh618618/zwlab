@@ -15,7 +15,6 @@ export interface ArchiveMeta {
   savedAt: number
   timeMs: number
   vesselCount: number
-  taskId?: string
   lesson?: string
 }
 
@@ -99,7 +98,6 @@ export function archiveMetaOf(record: ArchiveRecord): ArchiveMeta {
     savedAt: record.savedAt,
     timeMs: record.world.timeMs,
     vesselCount: record.world.vessels.length,
-    ...(record.world.taskId ? { taskId: record.world.taskId } : {}),
     ...(record.world.lesson ? { lesson: record.world.lesson } : {}),
   }
 }

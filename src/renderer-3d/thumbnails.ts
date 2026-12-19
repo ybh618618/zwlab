@@ -6,6 +6,21 @@ import { getSharedRenderer, sharedRendererSource, type SharedRendererHost } from
 export const THUMBNAIL_SIZE = 144
 /** Keep only a small LRU cache of data URLs; GPU render targets are released after each batch. */
 export const THUMBNAIL_CACHE_LIMIT = 48
+export const MIN_VISIBLE_THUMBNAIL_PIXELS = 16
+export const THUMBNAIL_ALPHA_THRESHOLD = 20
+
+/** Returns false when a WebGL readback buffer is effectively blank/transparent. */
+export function hasVisibleThumbnailPixels(
+  rgba: Uint8Array | Uint8ClampedArray,
+  minPixels = MIN_VISIBLE_THUMBNAIL_PIXELS,
+  alphaThreshold = THUMBNAIL_ALPHA_THRESHOLD,
+): boolean {
+  let visible = 0
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] > alphaThreshold && ++visible >= minPixels) return true
+  }
+  return false
+}
 
 type ThumbScene = {
   scene: T.Scene
@@ -174,7 +189,7 @@ function renderThumbnail(vessel: RendererVessel): string | undefined {
     if (bounds.isEmpty()) return undefined
     bounds.getCenter(center)
     bounds.getSize(extent)
-    const frame = Math.max(extent.x, extent.y) * 0.59
+    const frame = Math.max(extent.x, extent.y) * 0.56
     camera.left = camera.bottom = -frame
     camera.right = camera.top = frame
     camera.position.set(center.x, center.y, 700)
@@ -194,6 +209,7 @@ function renderThumbnail(vessel: RendererVessel): string | undefined {
       renderer.setRenderTarget(previousTarget)
       renderer.setClearColor(previousColor, previousAlpha)
     }
+    if (!hasVisibleThumbnailPixels(pixels)) return undefined
     if (!scratchCanvas) {
       scratchCanvas = document.createElement('canvas')
       scratchCanvas.width = THUMBNAIL_SIZE

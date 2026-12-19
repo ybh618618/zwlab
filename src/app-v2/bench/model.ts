@@ -109,11 +109,21 @@ export function dragVesselPosition(
   }
 }
 
-/** Preview world used while dragging so the 3D bench follows the pointer before the single undoable command. */
-export function previewMoveWorld(world: WorldState, vesselId: number, x: number, y: number): WorldState {
+/** Preview world used while dragging so the 3D bench follows the pointer (and tilt) before the single undoable command. */
+export function previewMoveWorld(
+  world: WorldState,
+  vesselId: number,
+  x: number,
+  y: number,
+  angle?: number,
+): WorldState {
   return {
     ...world,
-    vessels: world.vessels.map((v) => (v.id === vesselId ? { ...v, x, y } : v)),
+    vessels: world.vessels.map((v) =>
+      v.id === vesselId
+        ? { ...v, x, y, ...(angle !== undefined ? { angle } : {}) }
+        : v,
+    ),
   }
 }
 
@@ -709,4 +719,407 @@ export function placementBounds(
   if (maxX - minX < 90) return null
   return { minX, maxX, minY: Math.min(minY, maxY), maxY }
 }
+
+// ---------------- NB Direct Physical Manipulation ----------------
+
+export const STOPCOCK_OPTIONS: ReadonlyArray<{ id: 'closed' | 'half-drop' | 'slow' | 'fast' | 'stream'; label: string }> = [
+  { id: 'closed', label: '关' },
+  { id: 'half-drop', label: '半滴' },
+  { id: 'slow', label: '慢' },
+  { id: 'fast', label: '快' },
+  { id: 'stream', label: '流' },
+]
+
+export const TOOL_KEYS = new Set([
+  'matchstick',
+  'match',
+  'rod',
+  'splint',
+  'flame',
+  'thermo',
+  'meter',
+  'ph',
+  'litmus',
+  'dropper',
+  'brush',
+  'cobaltGlass',
+])
+
+const CONTAINER_KEYS = new Set([
+  'beaker',
+  'flask',
+  'tube',
+  'sideTube',
+  'round',
+  'flat',
+  'twoNeck',
+  'distill',
+  'evap',
+  'crucible',
+  'jar',
+  'vol',
+  'cylinder',
+  'bottle',
+  'wide',
+  'amber',
+  'dripBottle',
+  'wash',
+  'gasWash',
+  'combust',
+  'mortar',
+  'water',
+  'sep',
+])
+
+const DROP_SOURCE_KEYS = new Set(['buret', 'rubberBuret', 'sep', 'funnel', 'long'])
+
+const RECEIVING_CONTAINER_KEYS = new Set([
+  'beaker',
+  'flask',
+  'tube',
+  'sideTube',
+  'round',
+  'flat',
+  'twoNeck',
+  'distill',
+  'cylinder',
+  'jar',
+  'vol',
+  'bottle',
+  'wide',
+  'amber',
+  'evap',
+  'mortar',
+])
+
+const SUPPORT_KEYS = new Set(['balance', 'beam', 'tripod', 'mesh', 'hotplate', 'bath', 'stand', 'ring', 'buretClamp'])
+
+export const OPENABLE_KEYS = new Set(['bottle', 'wide', 'amber', 'jar', 'flask', 'round', 'distill', 'twoNeck', 'gasWash', 'sep'])
+
+export function isToolKey(key: string): boolean {
+  return TOOL_KEYS.has(key)
+}
+
+export function isOpenableKey(key: string): boolean {
+  return OPENABLE_KEYS.has(key)
+}
+
+export function isContainerKey(key: string): boolean {
+  return CONTAINER_KEYS.has(key) || !!getApparatus(key)?.vessel
+}
+
+export function vesselTotalSolidMmol(v: WorldVessel): number {
+  let total = 0
+  for (const s of v.chem.solids) {
+    if (!s.coatingOn && s.mmol > 1e-6) total += s.mmol
+  }
+  return total
+}
+
+export function vesselHasSolids(v: WorldVessel): boolean {
+  return vesselTotalSolidMmol(v) > 1e-5
+}
+
+export function vesselHasPourableContent(v: WorldVessel): boolean {
+  return vesselHasLiquid(v) || vesselHasSolids(v)
+}
+
+/** Convert browser client coordinates into clamped bench world coordinates. */
+export function worldFromClientPoint(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  effView: BenchView,
+): { x: number; y: number } {
+  const offX = clientX - rect.left - rect.width / 2
+  const offY = clientY - rect.top - rect.height / 2
+  const raw = screenToBench(offX, offY, effView, effView.zoom)
+  return {
+    x: clamp(snapBenchCoord(raw.x, 5), BENCH_X_MIN, BENCH_X_MAX),
+    y: clamp(snapBenchCoord(raw.y, 5), BENCH_Y_MIN, BENCH_Y_MAX),
+  }
+}
+
+export interface SnapTarget {
+  x: number
+  y: number
+  targetId: number
+  targetName: string
+  edgeKind: 'mount' | 'liquid-drop'
+  label: string
+}
+
+/** Compute NB magnetic spatial snapping for supports, clamps, balances, funnels, and drop-sources. */
+export function computeSnapTarget(
+  world: Pick<WorldState, 'vessels'>,
+  dragging: Pick<WorldVessel, 'id' | 'key'>,
+  rawX: number,
+  rawY: number,
+): SnapTarget | null {
+  const dKey = dragging.key
+  let best: (SnapTarget & { dist: number }) | null = null
+
+  const consider = (cand: SnapTarget, dist: number) => {
+    if (!best || dist < best.dist) {
+      best = { ...cand, dist }
+    }
+  }
+
+  for (const t of world.vessels) {
+    if (t.id === dragging.id) continue
+    const tSpec = getApparatus(t.key)
+    const tH = tSpec?.height ?? 110
+    const dx = Math.abs(rawX - t.x)
+
+    // Filter paper snaps into funnel cone
+    if (dKey === 'paper' && t.key === 'funnel') {
+      const targetY = t.y - Math.round(tH * 0.42)
+      const dist = Math.hypot(rawX - t.x, rawY - targetY)
+      if (dx <= 68 && Math.abs(rawY - targetY) <= 72) {
+        consider(
+          {
+            x: t.x,
+            y: targetY,
+            targetId: t.id,
+            targetName: t.name,
+            edgeKind: 'mount',
+            label: `松手放入 ${t.name}`,
+          },
+          dist,
+        )
+      }
+      continue
+    }
+
+    // Drop sources (buret / sep / funnel / long) align directly above a receiving container or clamp onto stand
+    if (DROP_SOURCE_KEYS.has(dKey)) {
+      if (t.key === 'stand' || t.key === 'buretClamp' || t.key === 'ring') {
+        const snapX = t.key === 'stand' ? t.x + 28 : t.x
+        const snapY = clamp(Math.round(rawY / 5) * 5, BENCH_Y_MIN, Math.max(BENCH_Y_MIN, t.y - 48))
+        const dist = Math.hypot(rawX - snapX, rawY - snapY)
+        if (Math.abs(rawX - snapX) <= 74 && rawY <= t.y + 10 && rawY >= t.y - tH - 60) {
+          consider(
+            {
+              x: clamp(snapX, BENCH_X_MIN, BENCH_X_MAX),
+              y: snapY,
+              targetId: t.id,
+              targetName: t.name,
+              edgeKind: 'mount',
+              label: `松手固定至 ${t.name}`,
+            },
+            dist,
+          )
+        }
+      } else if (RECEIVING_CONTAINER_KEYS.has(t.key)) {
+        const snapY = clamp(Math.round(t.y - tH - 22), BENCH_Y_MIN, BENCH_Y_MAX)
+        const dist = Math.hypot(rawX - t.x, rawY - snapY)
+        if (dx <= 66 && rawY < t.y - 20 && rawY >= t.y - tH - 120) {
+          consider(
+            {
+              x: t.x,
+              y: snapY,
+              targetId: t.id,
+              targetName: t.name,
+              edgeKind: 'liquid-drop',
+              label: `松手对准 ${t.name} 滴加`,
+            },
+            dist,
+          )
+        }
+      }
+      continue
+    }
+
+    // Heat sources snap centered directly beneath a supported/heatable vessel, tripod, or mesh
+    if (isHeatSourceKey(dKey) && dKey !== 'bath' && dKey !== 'hotplate') {
+      const canHeatAbove = t.key === 'tripod' || t.key === 'mesh' || (isContainerKey(t.key) && !!tSpec?.heatable)
+      if (canHeatAbove && dx <= 64 && rawY >= t.y - 10 && rawY <= t.y + 110) {
+        const snapY = clamp(Math.round(t.y + (t.key === 'tripod' ? 6 : 62)), BENCH_Y_MIN, BENCH_Y_MAX)
+        const dist = Math.hypot(rawX - t.x, rawY - snapY)
+        consider(
+          {
+            x: t.x,
+            y: snapY,
+            targetId: t.id,
+            targetName: t.name,
+            edgeKind: 'mount',
+            label: `松手置于 ${t.name} 下方加热`,
+          },
+          dist,
+        )
+      }
+      continue
+    }
+
+    // Containers snap onto balances, tripods, wire gauze, hotplates, water baths, stands/rings
+    if (isContainerKey(dKey) && !SUPPORT_KEYS.has(dKey)) {
+      if (t.key === 'balance' || t.key === 'beam') {
+        const snapY = clamp(Math.round(t.y - 24), BENCH_Y_MIN, BENCH_Y_MAX)
+        const dist = Math.hypot(rawX - t.x, rawY - snapY)
+        if (dx <= 68 && rawY >= t.y - 105 && rawY <= t.y + 20) {
+          consider(
+            {
+              x: t.x,
+              y: snapY,
+              targetId: t.id,
+              targetName: t.name,
+              edgeKind: 'mount',
+              label: `松手放上 ${t.name} 称量`,
+            },
+            dist,
+          )
+        }
+      } else if (t.key === 'mesh' || t.key === 'tripod' || t.key === 'hotplate' || t.key === 'bath') {
+        const off = t.key === 'tripod' ? Math.round(tH * 0.62) : t.key === 'hotplate' ? 28 : t.key === 'bath' ? 18 : 8
+        const snapY = clamp(Math.round(t.y - off), BENCH_Y_MIN, BENCH_Y_MAX)
+        const dist = Math.hypot(rawX - t.x, rawY - snapY)
+        if (dx <= 68 && rawY >= t.y - tH - 60 && rawY <= t.y + 18) {
+          consider(
+            {
+              x: t.x,
+              y: snapY,
+              targetId: t.id,
+              targetName: t.name,
+              edgeKind: 'mount',
+              label: `松手架于 ${t.name} 上`,
+            },
+            dist,
+          )
+        }
+      } else if (t.key === 'stand' || t.key === 'ring' || t.key === 'buretClamp') {
+        const snapX = t.key === 'stand' ? t.x + 28 : t.x
+        const snapY = clamp(Math.round(t.y - 68), BENCH_Y_MIN, BENCH_Y_MAX)
+        const dist = Math.hypot(rawX - snapX, rawY - snapY)
+        if (Math.abs(rawX - snapX) <= 64 && rawY >= t.y - tH - 20 && rawY <= t.y + 12) {
+          consider(
+            {
+              x: clamp(snapX, BENCH_X_MIN, BENCH_X_MAX),
+              y: snapY,
+              targetId: t.id,
+              targetName: t.name,
+              edgeKind: 'mount',
+              label: `松手固定至 ${t.name}`,
+            },
+            dist,
+          )
+        }
+      }
+    }
+  }
+
+  if (!best) return null
+  const result = best as SnapTarget & { dist: number }
+  return {
+    x: result.x,
+    y: result.y,
+    targetId: result.targetId,
+    targetName: result.targetName,
+    edgeKind: result.edgeKind,
+    label: result.label,
+  }
+}
+
+export interface PourTarget {
+  target: WorldVessel
+  side: 'left' | 'right'
+  tiltDeg: number
+  parkX: number
+  parkY: number
+  label: string
+}
+
+/** Detect when a dragged vessel holding liquid or solids hovers over another open container to pour. */
+export function findPourTarget(
+  world: Pick<WorldState, 'vessels'>,
+  source: WorldVessel,
+  rawX: number,
+  rawY: number,
+): PourTarget | null {
+  if (isToolKey(source.key) || source.key === 'dropper') return null
+  if (source.key === 'long') return null
+  if (!vesselHasPourableContent(source)) return null
+  let best: { target: WorldVessel; dist: number } | null = null
+  for (const t of world.vessels) {
+    if (t.id === source.id) continue
+    if (t.sealed) continue
+    if (!isContainerKey(t.key) && t.key !== 'funnel' && t.key !== 'long') continue
+    if (isHeatSourceKey(t.key)) continue
+    const tH = getApparatus(t.key)?.height ?? 110
+    const dx = Math.abs(rawX - t.x)
+    if (dx <= 76 && rawY <= t.y + 12 && rawY >= t.y - tH - 92) {
+      const dist = Math.hypot(rawX - t.x, rawY - (t.y - tH * 0.6))
+      if (!best || dist < best.dist) best = { target: t, dist }
+    }
+  }
+  if (!best) return null
+  const t = best.target
+  const side: 'left' | 'right' = rawX <= t.x ? 'left' : 'right'
+  const tiltDeg = side === 'left' ? 38 : -38
+  const offset = Math.max(76, ((getApparatus(t.key)?.width ?? 100) + (getApparatus(source.key)?.width ?? 100)) * 0.48)
+  const parkX = clamp(snapBenchCoord(t.x + (side === 'left' ? -offset : offset), 5), BENCH_X_MIN, BENCH_X_MAX)
+  const parkY = clamp(snapBenchCoord(t.y - 34, 5), BENCH_Y_MIN, BENCH_Y_MAX)
+  return {
+    target: t,
+    side,
+    tiltDeg,
+    parkX,
+    parkY,
+    label: `松手倾倒至 ${t.name}`,
+  }
+}
+
+export interface ToolTarget {
+  target: WorldVessel
+  label: string
+}
+
+export function toolDropLabel(tool: WorldVessel, target: WorldVessel): string | null {
+  const k = tool.key
+  if (k === 'matchstick') {
+    if (isHeatSourceKey(target.key)) return `松手点燃 ${target.name}`
+    if (isContainerKey(target.key)) return `松手引燃 ${target.name}`
+    return null
+  }
+  if (k === 'match' || k === 'splint') {
+    if (isHeatSourceKey(target.key)) return `松手点燃 ${target.name}`
+    if (isContainerKey(target.key)) return `松手木条检验 ${target.name}`
+    return null
+  }
+  if (k === 'rod') return isContainerKey(target.key) ? `松手搅拌 ${target.name}` : null
+  if (k === 'flame') return isContainerKey(target.key) ? `松手焰色反应 · ${target.name}` : null
+  if (k === 'thermo') return isContainerKey(target.key) ? `松手测温 · ${target.name}` : null
+  if (k === 'meter') return isContainerKey(target.key) ? `松手接入 pH 计 · ${target.name}` : null
+  if (k === 'ph') return isContainerKey(target.key) ? `松手用 pH 试纸测 ${target.name}` : null
+  if (k === 'litmus') return isContainerKey(target.key) ? `松手用石蕊试纸测 ${target.name}` : null
+  if (k === 'dropper') {
+    if (!isContainerKey(target.key)) return null
+    return vesselHasLiquid(tool) ? `松手向 ${target.name} 滴入 1 滴` : `松手从 ${target.name} 吸取液体`
+  }
+  if (k === 'brush') return isContainerKey(target.key) ? `松手清洗 ${target.name}` : null
+  return null
+}
+
+/** Find a compatible vessel underneath a dragged laboratory tool. */
+export function findToolTarget(
+  world: Pick<WorldState, 'vessels'>,
+  tool: WorldVessel,
+  rawX: number,
+  rawY: number,
+): ToolTarget | null {
+  if (!isToolKey(tool.key) || tool.key === 'cobaltGlass') return null
+  let best: (ToolTarget & { dist: number }) | null = null
+  for (const t of world.vessels) {
+    if (t.id === tool.id) continue
+    const label = toolDropLabel(tool, t)
+    if (!label) continue
+    const tH = getApparatus(t.key)?.height ?? 110
+    const dx = Math.abs(rawX - t.x)
+    if (dx <= 66 && rawY <= t.y + 18 && rawY >= t.y - tH - 58) {
+      const dist = Math.hypot(rawX - t.x, rawY - (t.y - tH * 0.5))
+      if (!best || dist < best.dist) best = { target: t, label, dist }
+    }
+  }
+  return best ? { target: best.target, label: best.label } : null
+}
+
 

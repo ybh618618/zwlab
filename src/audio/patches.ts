@@ -17,6 +17,7 @@ export type PatchOptions = {
   contact?: number
   size?: number
   count?: number
+  debris?: boolean
 }
 export type Patch = { bus: 'object' | 'liquid' | 'reaction' | 'feedback'; notes: Note[] }
 export const clamp = (n: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, n))
@@ -35,12 +36,14 @@ export const loopProfiles = {
   'burner-bed': { low: 390, high: 1620, q: 0.77, level: 0.17, flutter: 18, depth: 0.2 },
   'jet-bed': { low: 470, high: 2580, q: 0.87, level: 0.22, flutter: 22, depth: 0.22 },
   'simmer-bed': { low: 340, high: 1810, q: 1.1, level: 0.1, flutter: 17, depth: 0.38 },
+  'fume-hood-bed': { low: 110, high: 680, q: 0.72, level: 0.055, flutter: 3.5, depth: 0.06 },
 } as const
 export type LoopKind = keyof typeof loopProfiles
 
 export type Sound =
   | 'glass-light'
   | 'glass-deep'
+  | 'glass-shatter'
   | 'metal'
   | 'ceramic'
   | 'wood'
@@ -58,6 +61,7 @@ export type Sound =
   | 'suction'
   | 'filter'
   | 'distill'
+  | 'dissolve'
   | 'grains'
   | 'solid'
   | 'scoop'
@@ -77,6 +81,8 @@ export type Sound =
   | 'effervescence'
   | 'rapid-bubbles'
   | 'surface-fizz'
+  | 'spark-crackle'
+  | 'h2-pop'
   | 'splash'
   | 'flash'
   | 'pressure'
@@ -87,6 +93,7 @@ export type Sound =
   | 'crystal'
   | 'readout'
   | 'weigh'
+  | 'compliance-warn'
   | 'finish'
   | 'enable'
   | 'undo'
@@ -157,6 +164,27 @@ export function patch(kind: Sound, options: PatchOptions = {}, seed = 1): Patch 
       tone(0, 0.063, 0.074, deep ? 315 : 470, 175)
       modes(0.002, deep ? 0.69 : 1, deep ? 0.114 : 0.096, deep ? 0.39 : 0.34, [1580, 2356, 3720, 5280])
       modes(0.05, deep ? 0.68 : 0.98, 0.028, 0.17, [1580, 2680])
+      break
+    }
+    case 'glass-shatter': {
+      bus = 'reaction'
+      // Sharp brittle initial crack transient + snap body.
+      air(0, 0.048, 0.44, 3800, 1450, 0.62, 0.001)
+      air(0.006, 0.095, 0.34, 2650, 920, 0.72, 0.001)
+      tone(0, 0.055, 0.16, 680, 185, 0.001, 'triangle')
+      // Cascading randomized glass shard tinkles (bounded under 6200 Hz raw & 3.1s total).
+      const shards = clamp(Math.round(options.count ?? 12), 8, 16)
+      const span = Math.min(1.55, Math.max(0.45, d * 0.95))
+      for (let i = 0; i < shards; i++) {
+        const p = i / shards
+        const at = 0.018 + p * p * span * 0.75 + pick(0, span * 0.22)
+        const base = pick(1850, 3900)
+        const amp = pick(0.032, 0.085) * (1 - p * 0.48)
+        const tail = pick(0.09, 0.28)
+        tone(at, tail, amp, base, base * pick(0.985, 1.015), 0.001)
+        tone(at + 0.0008, tail * 0.65, amp * 0.56, Math.min(6100, base * 1.49), Math.min(6100, base * 1.49), 0.001)
+        if (i % 2 === 0) air(at, pick(0.014, 0.032), amp * 1.45, pick(3200, 5600), 1750, 1.8, 0.001)
+      }
       break
     }
     case 'metal':
@@ -248,6 +276,12 @@ export function patch(kind: Sound, options: PatchOptions = {}, seed = 1): Patch 
       }
       break
     }
+    case 'dissolve':
+      bus = 'liquid'
+      air(0, Math.min(d + 0.18, 1.4), 0.14, 420, 760, 1.15, 0.06, 0.45)
+      air(0.04, Math.min(d + 0.1, 1.2), 0.085, 1950, 1250, 0.9, 0.05, 0.35)
+      bubbles(Math.min(d * 0.8, 0.95), 4, 0.045, 720)
+      break
     case 'grains':
     case 'scoop': {
       const scoop = kind === 'scoop'
@@ -368,6 +402,31 @@ export function patch(kind: Sound, options: PatchOptions = {}, seed = 1): Patch 
       )
       break
     }
+    case 'spark-crackle': {
+      bus = 'reaction'
+      const span = Math.min(1.9, Math.max(0.28, d))
+      air(0, Math.min(span + 0.14, 2.1), 0.16, 2900, 2100, 0.8, 0.025, 0.45)
+      const sparks = clamp(Math.round(options.count ?? 14), 8, 20)
+      for (let i = 0; i < sparks; i++) {
+        const at = pick(0, span * 0.96)
+        const len = pick(0.01, 0.03)
+        air(at, len, pick(0.14, 0.34), pick(2600, 5600), pick(1200, 2400), pick(1.4, 3.0), 0.001)
+        if (i % 3 === 0) {
+          const pingHz = pick(1900, 4600)
+          tone(at, pick(0.025, 0.055), pick(0.04, 0.085), pingHz, pingHz * 0.92, 0.001)
+        }
+      }
+      break
+    }
+    case 'h2-pop':
+      bus = 'reaction'
+      // Crisp narrow-band hydrogen squeaky "pop" / bark for splint test.
+      air(0, 0.034, 0.42, 1650, 520, 1.4, 0.001)
+      tone(0.001, 0.095, 0.34, pick(720, 880), pick(210, 260), 0.002, 'sine')
+      tone(0.002, 0.068, 0.14, pick(1380, 1620), pick(420, 540), 0.002, 'triangle')
+      air(0.004, 0.14, 0.24, 980, 480, 2.8, 0.003)
+      air(0.035, 0.12, 0.11, 2400, 1300, 0.9, 0.01)
+      break
     case 'splash':
       bus = 'reaction'
       air(0, 0.26, 0.4, 1200, 850, 0.8, 0.004)
@@ -376,10 +435,20 @@ export function patch(kind: Sound, options: PatchOptions = {}, seed = 1): Patch 
       break
     case 'flash':
       bus = 'reaction'
-      air(0, 0.097, 0.48, 2120, 870, 0.72, 0.001)
-      air(0.004, 0.24, 0.45, 435, 185, 0.85, 0.004)
-      tone(0.008, 0.21, 0.23, 192, 83, 0.006)
-      air(0.13, 0.31, 0.13, 1010, 450, 0.9, 0.031)
+      // Sharp transient punch + pressure blast + sub-bass thump + optional debris tail.
+      air(0, 0.065, 0.51, 3200, 950, 0.65, 0.001)
+      air(0.003, 0.28, 0.46, 620, 190, 0.85, 0.002)
+      tone(0.002, 0.34, 0.42, 118, 38, 0.002, 'sine')
+      tone(0.002, 0.18, 0.22, 245, 74, 0.002, 'triangle')
+      air(0.09, 0.48, 0.17, 1100, 340, 0.85, 0.025)
+      if (options.debris) {
+        for (let i = 0; i < 8; i++) {
+          const at = 0.08 + (i / 8) * 0.68 + pick(0, 0.09)
+          const base = pick(1650, 4100)
+          air(at, pick(0.016, 0.042), pick(0.07, 0.16), base, 980, 1.7, 0.001)
+          if (i % 2 === 0) tone(at, pick(0.05, 0.14), pick(0.03, 0.065), base, base * 0.96, 0.001)
+        }
+      }
       break
     case 'pressure':
       bus = 'reaction'
@@ -424,6 +493,19 @@ export function patch(kind: Sound, options: PatchOptions = {}, seed = 1): Patch 
       }
       tone(kind === 'weigh' ? 0.09 : 0, 0.12, 0.083, kind === 'weigh' ? 740 : 1100, 860, 0.009)
       break
+    case 'compliance-warn': {
+      bus = 'feedback'
+      // Calm descending two-tone caution chime (D5 -> A4), not celebratory and not explosive.
+      const tones: [number, number, number, number][] = [
+        [0, 0.24, 0.105, 587.33],
+        [0.145, 0.34, 0.092, 440],
+      ]
+      for (const [at, length, level, hz] of tones) {
+        tone(at, length, level, hz, hz, 0.014, 'sine')
+        tone(at + 0.004, length * 0.65, level * 0.18, hz * 2, hz * 2, 0.01, 'sine')
+      }
+      break
+    }
     case 'finish':
     case 'enable':
     case 'undo':

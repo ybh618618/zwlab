@@ -8,6 +8,7 @@ export interface KineticsContext {
   trigger?: string
   catalysts?: string[]
   medium?: Phase | 'any'
+  availableMedia?: ReadonlySet<Phase>
   concentrationsM?: Record<string, number>
   surfaceAreaFactor?: number
   acidConcM?: number
@@ -25,6 +26,8 @@ export interface KineticsStepOptions {
   acidConcM?: number
   temperatureC?: number
   rateScale?: number
+  light?: boolean
+  electrolysis?: boolean
 }
 
 const IGNITION_TEMPERATURES = new Set(['加热', '高温', '点燃', '工业条件'])
@@ -66,13 +69,21 @@ export function effectiveRate(rule: ReactionRuleV2, ctx: KineticsContext): numbe
     if (!rule.catalyst.some((c) => present.includes(c))) return 0
     // allow an explicit catalyst list on the context to also boost uncatalysed alternatives
   }
-  if (rule.medium && rule.medium !== 'any' && ctx.medium && ctx.medium !== 'any') {
-    const compatible =
-      ctx.medium === rule.medium ||
-      (rule.medium === 'l' && (ctx.medium === 'aq' || ctx.medium === 'org')) ||
-      (rule.medium === 'aq' && ctx.medium === 'l') ||
-      (rule.medium === 'org' && ctx.medium === 'l')
-    if (!compatible) return 0
+  if (rule.medium && rule.medium !== 'any') {
+    const media = ctx.availableMedia
+    if (media && media.size > 0) {
+      const compatible =
+        media.has(rule.medium) ||
+        (rule.medium === 'l' && (media.has('aq') || media.has('org')))
+      if (!compatible) return 0
+    } else if (ctx.medium && ctx.medium !== 'any') {
+      const compatible =
+        ctx.medium === rule.medium ||
+        (rule.medium === 'l' && (ctx.medium === 'aq' || ctx.medium === 'org')) ||
+        (rule.medium === 'aq' && ctx.medium === 'l') ||
+        (rule.medium === 'org' && ctx.medium === 'l')
+      if (!compatible) return 0
+    }
   }
   const exponent = rule.activationFactor * ((T + 273.15 - 298.15) / 298.15)
   const arrhenius = Math.exp(Math.max(-50, Math.min(50, exponent)))
@@ -80,6 +91,7 @@ export function effectiveRate(rule: ReactionRuleV2, ctx: KineticsContext): numbe
   if (ctx.concentrationsM) {
     let idx = 0
     for (const [id, coeff] of Object.entries(rule.lhs)) {
+      if (id === 'H2O') continue // liquid water solvent activity = 1
       const spec = SPECIES[id]
       if (!spec || spec.phase === 's') continue
       const c = Math.max(0, ctx.concentrationsM[id] ?? 0)
@@ -149,6 +161,9 @@ export function speciesAvailableMmol(vessel: VesselChemState, id: string): numbe
   if (vessel.organic) total += vessel.organic.species[id] ?? 0
   for (const s of vessel.solids) if (s.speciesId === id) total += s.mmol
   total += vessel.gasMmol[id] ?? 0
+  if (id === 'O2' && (vessel.airMmol ?? 0) > 0) {
+    total += (vessel.airMmol ?? 0) * 0.21
+  }
   if (vessel.dryResidue) for (const s of vessel.dryResidue) if (s.speciesId === id) total += s.mmol
   if (id === 'H2O' && vessel.aqueous) {
     total = Math.max(total, vessel.aqueous.volumeMl * 55.5)
@@ -172,6 +187,7 @@ export function speciesConcentrations(vessel: VesselChemState): Record<string, n
     for (const [id, mmol] of Object.entries(vessel.aqueous.species)) {
       if (mmol > 0) out[id] = (out[id] ?? 0) + mmol / vessel.aqueous.volumeMl
     }
+    if (out.H2O === undefined) out.H2O = 55.5
   }
   if (vessel.organic && vessel.organic.volumeMl > 0) {
     for (const [id, mmol] of Object.entries(vessel.organic.species)) {
@@ -180,6 +196,7 @@ export function speciesConcentrations(vessel: VesselChemState): Record<string, n
   }
   const head = vessel.headspaceMl && vessel.headspaceMl > 0 ? vessel.headspaceMl : 100
   for (const [id, mmol] of Object.entries(vessel.gasMmol)) if (mmol > 0) out[id] = (out[id] ?? 0) + mmol / head
+  if ((vessel.airMmol ?? 0) > 0) out.O2 = (out.O2 ?? 0) + ((vessel.airMmol ?? 0) * 0.21) / head
   return out
 }
 
@@ -188,9 +205,21 @@ const ACID_SPECIES = new Set([
   'H2S:aq', 'HClO', 'CH3COOH', 'HCOOH', 'C6H5COOH', 'H2SiO3:aq',
 ])
 
+function vesselMedia(vessel: VesselChemState): Set<Phase> {
+  const media = new Set<Phase>()
+  if (vessel.aqueous && vessel.aqueous.volumeMl > 0) media.add('aq')
+  if (vessel.organic && vessel.organic.volumeMl > 0) media.add('org')
+  if (vessel.solids.length) media.add('s')
+  if (Object.keys(vessel.gasMmol).length || (vessel.airMmol ?? 0) > 0) media.add('g')
+  return media
+}
+
 function vesselMedium(vessel: VesselChemState): Phase | 'any' {
-  if (vessel.organic && vessel.organic.volumeMl > 0) return 'org'
-  if (vessel.aqueous && vessel.aqueous.volumeMl > 0) return 'aq'
+  const hasAq = !!vessel.aqueous && vessel.aqueous.volumeMl > 0
+  const hasOrg = !!vessel.organic && vessel.organic.volumeMl > 0
+  if (hasAq && hasOrg) return 'l'
+  if (hasOrg) return 'org'
+  if (hasAq) return 'aq'
   if (vessel.solids.length) return 's'
   if (Object.keys(vessel.gasMmol).length) return 'g'
   return 'any'
@@ -219,15 +248,19 @@ function maxAcidConc(vessel: VesselChemState): number {
 
 function contextForRule(vessel: VesselChemState, rule: ReactionRuleV2, opts: KineticsStepOptions): KineticsContext {
   const present = collectPresentIds(vessel)
+  const media = opts.medium === undefined ? vesselMedia(vessel) : undefined
   return {
     temperatureC: opts.temperatureC ?? vessel.temperatureC ?? 25,
     trigger: opts.trigger,
     catalysts: [...present, ...(opts.catalyst ?? [])],
     medium: opts.medium ?? vesselMedium(vessel),
+    availableMedia: media && media.size > 0 ? media : undefined,
     concentrationsM: speciesConcentrations(vessel),
     surfaceAreaFactor: solidSurfaceFactor(vessel, rule),
     acidConcM: opts.acidConcM ?? maxAcidConc(vessel),
     pressureKPa: vessel.pressureKPa,
+    light: opts.light,
+    electrolysis: opts.electrolysis,
   }
 }
 
@@ -337,6 +370,16 @@ function consumeSpecies(vessel: VesselChemState, id: string, mmol: number): numb
     vessel.solids = vessel.solids.filter((s) => s.mmol > 1e-12)
   }
   if (remain > 1e-12) takeRecord(vessel.gasMmol)
+  if (remain > 1e-12 && id === 'O2' && (vessel.airMmol ?? 0) > 0) {
+    const airAvailO2 = (vessel.airMmol ?? 0) * 0.21
+    const fromAir = Math.min(airAvailO2, remain)
+    if (fromAir > 0) {
+      const airConsumed = fromAir / 0.21
+      vessel.airMmol = Math.max(0, (vessel.airMmol ?? 0) - airConsumed)
+      vessel.gasMmol.N2 = (vessel.gasMmol.N2 ?? 0) + airConsumed * 0.79
+      remain -= fromAir
+    }
+  }
   if (remain > 1e-12 && vessel.dryResidue) {
     for (const s of vessel.dryResidue) {
       if (s.speciesId !== id || s.mmol <= 0) continue
@@ -393,6 +436,9 @@ function produceSpecies(
         if (host) host.surfaceAreaFactor = Math.max(0.05, host.surfaceAreaFactor * 0.995)
         return { gas: false, solid: true, coating: true }
       }
+      // Silver-mirror or coating reactions with no solid reactant deposit onto the vessel wall.
+      addCoatingSolid(vessel, id, mmol, 'wall')
+      return { gas: false, solid: true, coating: true }
     }
     const existing = vessel.solids.find((s) => s.speciesId === id && !s.coatingOn)
     if (existing) existing.mmol += mmol
@@ -424,7 +470,33 @@ function produceSpecies(
     return { gas: false, solid: false, coating: false }
   }
   if (!vessel.aqueous) {
-    vessel.aqueous = { solvent: 'water', volumeMl: 10, density: 1, species: {} }
+    // Dry reaction: never magically conjure 10 mL of water!
+    if (id === 'H2O') {
+      if ((vessel.temperatureC ?? 25) >= 100) {
+        vessel.gasMmol['H2O:g'] = (vessel.gasMmol['H2O:g'] ?? 0) + mmol
+        return { gas: true, solid: false, coating: false }
+      }
+      const volMl = Math.max(1e-6, (mmol * 18.015) / 1000)
+      vessel.aqueous = { solvent: 'water', volumeMl: volMl, density: 1, species: { H2O: mmol } }
+      return { gas: false, solid: false, coating: false }
+    }
+    // Non-water aqueous species formed in a dry vessel (e.g. Cu + Cl2 -> CuCl2, 2Na + Cl2 -> 2NaCl) precipitate as solid smoke.
+    const solidId = SPECIES[id + ':s'] ? id + ':s' : id
+    const existing = vessel.solids.find((s) => s.speciesId === solidId && !s.coatingOn)
+    if (existing) existing.mmol += mmol
+    else {
+      vessel.solids.push({
+        speciesId: solidId,
+        mmol,
+        morphology: SPECIES[solidId]?.solidMorphology ?? 'powder',
+        surfaceAreaFactor: 1,
+        settlingProgress: 0,
+      })
+    }
+    return { gas: false, solid: true, coating: false }
+  }
+  if (id === 'H2O') {
+    vessel.aqueous.volumeMl += (mmol * 18.015) / 1000
   }
   vessel.aqueous.species[id] = (vessel.aqueous.species[id] ?? 0) + mmol
   return { gas: false, solid: false, coating: false }
@@ -486,8 +558,14 @@ export function stepKinetics(
       .filter((x) => x.rate > 0)
       .sort((a, b) => b.rate - a.rate || a.rule.id.localeCompare(b.rule.id))
     if (!withRates.length) break
+    const seenReversiblePairs = new Set<string>()
     let any = false
     for (const { rule, rate } of withRates) {
+      if (rule.reversible) {
+        const pairKey = [sideSignature(rule.lhs), sideSignature(rule.rhs)].sort().join('<=>')
+        if (seenReversiblePairs.has(pairKey)) continue
+        seenReversiblePairs.add(pairKey)
+      }
       const tempC = opts.temperatureC ?? vessel.temperatureC ?? 25
       let consumeSide: Record<string, number> = rule.lhs
       let produceSide: Record<string, number> = rule.rhs
@@ -527,7 +605,7 @@ export function stepKinetics(
       const applied = applyExtent(vessel, rule, consumeSide, produceSide, amount, !reverse)
       const deltaH_kJ = (reverse ? -1 : 1) * (amount / 1000) * rule.deltaH_kJPerMol
       const deltaT = (-deltaH_kJ * 1000) / cap
-      vessel.temperatureC = before + deltaT
+      vessel.temperatureC = Math.max(-273.15, Math.min(3500, before + deltaT))
       any = true
       const signedExtent = reverse ? -amount : amount
       const key = rule.id

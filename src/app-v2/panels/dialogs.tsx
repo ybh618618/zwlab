@@ -15,10 +15,12 @@ import {
   defaultTransferVolume,
   filterSpecies,
   formatConcentration,
+  formatFormula,
   formatVolume,
   planAddSpecies,
   planPour,
   speciesPhaseLabel,
+  transferableSolidTotals,
   trimNumber,
   type PourMode,
   type SpeciesPhaseFilter,
@@ -134,7 +136,7 @@ export interface AddSpeciesDialogProps {
 
 /**
  * Add a reagent to a vessel. Solids are entered in grams, liquids in mL + mol/L,
- * gases in mmol or mL. All commands go through actions.addSpecies (core-sim WorldState).
+ * gases in mmol or mL.
  */
 export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onClose }: AddSpeciesDialogProps) {
   const world = useV2((s) => s.world)
@@ -149,8 +151,6 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
   const [gasUnit, setGasUnit] = useState<'mmol' | 'mL'>(seedForm?.gasUnit ?? 'mmol')
   const [picking, setPicking] = useState(false)
 
-  // Reset the form whenever the dialog is opened (never depend on `world` here: the
-  // simulation steps every 50 ms and would otherwise wipe inputs while typing).
   useEffect(() => {
     if (!open) return
     const state = useV2.getState()
@@ -173,7 +173,6 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
     }
   }, [open, initialVesselId, initialSpeciesId])
 
-  // Default amount / concentration whenever a species gets selected.
   useEffect(() => {
     if (!open || !speciesId) return
     const form = defaultAddForm(speciesId)
@@ -236,8 +235,8 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
 
   return (
     <DialogShell
-      title="添加试剂"
-      label="添加试剂"
+      title="添加药品"
+      label="添加药品"
       subtitle={vessel ? `目标容器：#${vessel.id} ${vessel.name}` : '尚未选择目标容器'}
       onClose={onClose}
       footer={
@@ -248,8 +247,8 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
               : mode === 'gas'
                 ? '气体按 25 °C、101.325 kPa 换算'
                 : mode === 'solid'
-                  ? '固体按 g 输入，运行时换算为 mmol'
-                  : '液体按 mL 与 mol/L 输入'}
+                  ? '固体按质量 g 输入，自动换算为 mmol'
+                  : '液体按体积 mL 与浓度 mol/L 输入'}
           </span>
           <button type="button" className="v2-btn v2-ghost" data-v2-action="add-species-cancel" aria-label="取消添加" onClick={onClose}>
             取消
@@ -275,7 +274,7 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
               <span className="v2-reagentSwatch isBig" style={{ background: species.colorHex ?? '#dbe8f5' }} aria-hidden="true" />
               <div className="v2-dialogSpeciesMain">
                 <strong>{species.name}</strong>
-                <span className="v2-dialogFormula">{species.formula}</span>
+                <span className="v2-dialogFormula">{formatFormula(species.formula)}</span>
                 <span className="v2-dialogSpeciesMeta">
                   <span className={`v2-phaseTag is-${species.phase}`}>{speciesPhaseLabel(species.phase)}</span>
                   {species.group && <span>{species.group}</span>}
@@ -289,13 +288,13 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
                 type="button"
                 className="v2-btn v2-ghost v2-smallBtn"
                 data-v2-action="add-species-change"
-                aria-label="更换试剂"
+                aria-label="更换药品"
                 onClick={() => {
                   setPicking(true)
                   setQuery('')
                 }}
               >
-                更换试剂
+                更换药品
               </button>
             </div>
           ) : (
@@ -306,13 +305,13 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
                   className="v2-dialog-search"
                   type="search"
                   autoFocus
-                  aria-label="搜索试剂"
+                  aria-label="搜索药品"
                   placeholder="中文名 / 拼音 / 化学式 / 俗名，如 乙醇、yichun、C2H5OH"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                 />
               </label>
-              <div className="v2-chipRow" role="group" aria-label="筛选试剂相态">
+              <div className="v2-chipRow" role="group" aria-label="筛选药品相态">
                 {SPECIES_PHASE_FILTERS.map((item) => (
                   <button
                     key={item.id}
@@ -331,7 +330,7 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
                 共 {pickerResults.length} 种
                 {pickerResults.length > pickerShown.length ? `，仅显示前 ${pickerShown.length} 种，请输入关键词缩小范围` : ''}
               </p>
-              <div className="v2-pickerList" role="listbox" aria-label="试剂候选列表">
+              <div className="v2-pickerList" role="listbox" aria-label="药品候选列表">
                 {pickerShown.map((item) => (
                   <button
                     key={item.id}
@@ -341,16 +340,16 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
                     className="v2-pickerItem"
                     data-v2-action="add-species-pick"
                     data-species-id={item.id}
-                    aria-label={`选择试剂：${item.name}（${item.formula}）`}
+                    aria-label={`选择药品：${item.name}（${item.formula}）`}
                     onClick={() => pickSpecies(item.id)}
                   >
                     <span className="v2-reagentSwatch" style={{ background: item.colorHex ?? '#dbe8f5' }} aria-hidden="true" />
                     <span className="v2-pickerName">{item.name}</span>
-                    <span className="v2-pickerFormula">{item.formula}</span>
+                    <span className="v2-pickerFormula">{formatFormula(item.formula)}</span>
                     <span className={`v2-phaseTag is-${item.phase}`}>{speciesPhaseLabel(item.phase)}</span>
                   </button>
                 ))}
-                {pickerShown.length === 0 && <p className="v2-empty">没有找到匹配的试剂，试试中文名、拼音或化学式。</p>}
+                {pickerShown.length === 0 && <p className="v2-empty">没有找到匹配的药品，试试中文名、拼音或化学式。</p>}
               </div>
             </div>
           )}
@@ -387,9 +386,9 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
 
           {!species ? (
             <div className="v2-dialogEmpty">
-              <p>请先在左侧选择一种试剂。</p>
+              <p>请先在左侧选择一种药品。</p>
               <p className="v2-dialogHint">
-                支持全部 {ALL_SPECIES.length} 种 core-sim 试剂，含 44 种有机 / 配套试剂；可用中文、拼音、首字母或化学式搜索。
+                已收录 {ALL_SPECIES.length} 种常见无机与有机化学药品；支持中文名、拼音、首字母或化学式检索。
               </p>
             </div>
           ) : (
@@ -486,7 +485,7 @@ export function AddSpeciesDialog({ open, initialVesselId, initialSpeciesId, onCl
 }
 
 // ---------------------------------------------------------------------------
-// TransferDialog
+// TransferDialog (liquids AND dry solids)
 // ---------------------------------------------------------------------------
 
 export interface TransferDialogProps {
@@ -497,14 +496,13 @@ export interface TransferDialogProps {
 }
 
 /**
- * Volume-based pour / transfer between two vessels (core-sim pour command through actions.pour).
- * Shows the pour-able volume of the source, free capacity of the target, and over-limit hints.
+ * Pour / transfer liquids (mL) or dry solids (g / mmol) between two vessels.
  */
 export function TransferDialog({ open, fromId, toId, onClose }: TransferDialogProps) {
   const world = useV2((s) => s.world)
   const [fromSel, setFromSel] = useState(0)
   const [toSel, setToSel] = useState(0)
-  const [volume, setVolume] = useState('')
+  const [amount, setAmount] = useState('')
   const [mode, setMode] = useState<PourMode>('pour')
 
   useEffect(() => {
@@ -512,14 +510,16 @@ export function TransferDialog({ open, fromId, toId, onClose }: TransferDialogPr
     const state = useV2.getState()
     const currentWorld = state.world
     const selectedId = state.selection.at(-1) ?? currentWorld.selectedId
-    const hasLiquid = (vessel: { chem: { aqueous?: { volumeMl: number }; organic?: { volumeMl: number } } }) =>
-      (vessel.chem.aqueous?.volumeMl ?? 0) > 1e-9 || (vessel.chem.organic?.volumeMl ?? 0) > 1e-9
+    const hasContent = (vessel: (typeof currentWorld.vessels)[number]) =>
+      (vessel.chem.aqueous?.volumeMl ?? 0) > 1e-9 ||
+      (vessel.chem.organic?.volumeMl ?? 0) > 1e-9 ||
+      transferableSolidTotals(vessel).mmol > 1e-6
     const vessels = currentWorld.vessels
     const preferredFrom =
       fromId !== undefined && vessels.some((vessel) => vessel.id === fromId)
         ? fromId
-        : vessels.find((vessel) => vessel.id === selectedId && hasLiquid(vessel))?.id ??
-          vessels.find((vessel) => hasLiquid(vessel))?.id ??
+        : vessels.find((vessel) => vessel.id === selectedId && hasContent(vessel))?.id ??
+          vessels.find((vessel) => hasContent(vessel))?.id ??
           vessels[0]?.id ??
           0
     const preferredTo =
@@ -532,22 +532,28 @@ export function TransferDialog({ open, fromId, toId, onClose }: TransferDialogPr
     const fromVessel = vessels.find((vessel) => vessel.id === preferredFrom)
     const toVessel = vessels.find((vessel) => vessel.id === preferredTo)
     const suggested = defaultTransferVolume(fromVessel, toVessel)
-    setVolume(suggested > 0 ? String(suggested) : '')
+    setAmount(suggested > 0 ? String(suggested) : '')
   }, [open, fromId, toId])
 
   const from = world.vessels.find((vessel) => vessel.id === fromSel)
   const to = world.vessels.find((vessel) => vessel.id === toSel)
-  const volumeNum = volume.trim() === '' ? Number.NaN : Number(volume)
-  const plan = planPour(from, to, volumeNum, mode)
+  const amountNum = amount.trim() === '' ? Number.NaN : Number(amount)
+  const plan = planPour(from, to, amountNum, mode)
+  const isSolid = !!plan.isSolid
 
   if (!open) return null
 
   const changeFrom = (id: number) => {
     setFromSel(id)
+    const nextFrom = world.vessels.find((vessel) => vessel.id === id)
+    let nextToId = toSel
     if (id === toSel) {
       const alt = world.vessels.find((vessel) => vessel.id !== id)
-      setToSel(alt?.id ?? 0)
+      nextToId = alt?.id ?? 0
+      setToSel(nextToId)
     }
+    const suggested = defaultTransferVolume(nextFrom, world.vessels.find((vessel) => vessel.id === nextToId))
+    if (suggested > 0) setAmount(String(suggested))
   }
 
   const swap = () => {
@@ -566,27 +572,44 @@ export function TransferDialog({ open, fromId, toId, onClose }: TransferDialogPr
 
   const confirm = () => {
     if (!plan.ok || !from || !to) return
-    const ok = actions.pour(from.id, to.id, plan.volumeMl, mode)
+    const cmdVal = isSolid ? (plan.commandVolumeMl ?? 10) : plan.volumeMl
+    const ok = actions.pour(from.id, to.id, cmdVal, mode)
     if (!ok) return
-    actions.toast(`已${mode === 'pour' ? '倾倒' : '移取'} ${formatVolume(plan.volumeMl)}：${from.name} → ${to.name}`, 'success')
+    const msg = isSolid
+      ? `已转移固体 ${trimNumber(plan.solidGrams ?? plan.volumeMl, 3)} g：${from.name} → ${to.name}`
+      : `已${mode === 'pour' ? '倾倒' : '移取'} ${formatVolume(plan.volumeMl)}：${from.name} → ${to.name}`
+    actions.toast(msg, 'success')
     if (useV2.getState().drawer) actions.setUi({ drawer: '' })
     onClose()
   }
 
   const targetOptions = world.vessels.filter((vessel) => vessel.id !== fromSel)
 
+  const previewText =
+    plan.ok && from && to
+      ? isSolid
+        ? `将${POUR_MODE_LABELS[mode]}固体约 ${trimNumber(plan.solidGrams ?? plan.volumeMl, 3)} g（${trimNumber(plan.solidMmol ?? 0, 2)} mmol）：${from.name} → ${to.name}`
+        : `将${POUR_MODE_LABELS[mode]} ${formatVolume(plan.volumeMl)} ${plan.phaseLabel}：${from.name} → ${to.name}`
+      : undefined
+
   return (
     <DialogShell
-      title="倾倒 / 转移液体"
-      label="倾倒或转移液体"
-      subtitle={from && to ? `${from.name} → ${to.name} · 按体积${POUR_MODE_LABELS[mode]}` : '选择源容器与目标容器'}
+      title={isSolid ? '转移固体' : '倾倒 / 转移'}
+      label="倾倒或转移"
+      subtitle={
+        from && to
+          ? `${from.name} → ${to.name} · ${isSolid ? '按质量转移固体' : `按体积${POUR_MODE_LABELS[mode]}`}`
+          : '选择源容器与目标容器'
+      }
       onClose={onClose}
       footer={
         <>
           <span className="v2-dialogFooterHint">
             {plan.ok
-              ? `将${POUR_MODE_LABELS[mode]} ${formatVolume(plan.volumeMl)} ${plan.phaseLabel}`
-              : plan.errors[0] ?? '请选择容器并填写体积'}
+              ? isSolid
+                ? `将转移约 ${trimNumber(plan.solidGrams ?? plan.volumeMl, 3)} g 固体`
+                : `将${POUR_MODE_LABELS[mode]} ${formatVolume(plan.volumeMl)} ${plan.phaseLabel}`
+              : plan.errors[0] ?? '请选择容器并填写数值'}
           </span>
           <button type="button" className="v2-btn v2-ghost" data-v2-action="transfer-cancel" aria-label="取消倾倒" onClick={onClose}>
             取消
@@ -595,19 +618,19 @@ export function TransferDialog({ open, fromId, toId, onClose }: TransferDialogPr
             type="button"
             className="v2-btn v2-primary"
             data-v2-action="transfer-confirm"
-            aria-label="确认倾倒"
+            aria-label="确认转移"
             disabled={!plan.ok}
             onClick={confirm}
           >
             <Check size={15} aria-hidden="true" />
-            确认倾倒
+            {isSolid ? '确认转移' : '确认倾倒'}
           </button>
         </>
       }
     >
       {world.vessels.length < 2 && (
         <div className="v2-dialogInlineEmpty">
-          <span>{world.vessels.length === 0 ? '实验台上还没有容器。' : '还需要一个接收容器才能倾倒。'}</span>
+          <span>{world.vessels.length === 0 ? '实验台上还没有容器。' : '还需要一个接收容器才能转移。'}</span>
           <button type="button" className="v2-btn v2-smallBtn" data-v2-action="transfer-quick-vessel" aria-label="添加烧杯" onClick={quickAddBeaker}>
             添加烧杯
           </button>
@@ -619,11 +642,21 @@ export function TransferDialog({ open, fromId, toId, onClose }: TransferDialogPr
           <span>源容器（倒出）</span>
           <select aria-label="源容器" value={fromSel} onChange={(event) => changeFrom(Number(event.target.value))}>
             {!from && <option value={0}>请选择源容器</option>}
-            {world.vessels.map((vessel) => (
-              <option key={vessel.id} value={vessel.id}>
-                #{vessel.id} {vessel.name}（液体 {trimNumber(liquidVolume(vessel))} mL）
-              </option>
-            ))}
+            {world.vessels.map((vessel) => {
+              const liq = liquidVolume(vessel)
+              const sol = transferableSolidTotals(vessel)
+              const desc =
+                liq > 1e-6
+                  ? `液体 ${trimNumber(liq)} mL`
+                  : sol.mmol > 1e-6
+                    ? `固体 ${trimNumber(sol.grams, 2)} g`
+                    : '空'
+              return (
+                <option key={vessel.id} value={vessel.id}>
+                  #{vessel.id} {vessel.name}（{desc}）
+                </option>
+              )
+            })}
           </select>
         </label>
         <button
@@ -668,56 +701,90 @@ export function TransferDialog({ open, fromId, toId, onClose }: TransferDialogPr
           </div>
         </div>
         <label className="v2-field v2-volumeField">
-          <span>倾倒体积（mL）</span>
+          <span>{isSolid ? '转移质量（g）' : '倾倒体积（mL）'}</span>
           <input
             type="number"
             inputMode="decimal"
             min={0}
             step="any"
-            aria-label="倾倒体积（毫升）"
-            value={volume}
-            onChange={(event) => setVolume(event.target.value)}
+            aria-label={isSolid ? '转移质量（克）' : '倾倒体积（毫升）'}
+            value={amount}
+            onChange={(event) => setAmount(event.target.value)}
           />
         </label>
-        <div className="v2-quickRow" role="group" aria-label="快速填入体积">
-          <button
-            type="button"
-            className="v2-chip"
-            data-v2-action="transfer-quick-all"
-            aria-label="填入全部可倾倒体积"
-            onClick={() => setVolume(plan.maxMl > 0 ? String(plan.maxMl) : '')}
-          >
-            全部（{trimNumber(plan.maxMl)} mL）
-          </button>
-          {[5, 10, 25].map((value) => (
-            <button
-              key={value}
-              type="button"
-              className="v2-chip"
-              data-v2-action={`transfer-quick-${value}`}
-              aria-label={`填入 ${value} 毫升`}
-              onClick={() => setVolume(String(value))}
-            >
-              {value} mL
-            </button>
-          ))}
+        <div className="v2-quickRow" role="group" aria-label={isSolid ? '快速填入质量' : '快速填入体积'}>
+          {isSolid ? (
+            <>
+              <button
+                type="button"
+                className="v2-chip"
+                data-v2-action="transfer-quick-all"
+                onClick={() => setAmount(plan.availableG ? String(Math.round(plan.availableG * 1000) / 1000) : '')}
+              >
+                全部（{trimNumber(plan.availableG ?? 0, 2)} g）
+              </button>
+              {[0.25, 0.5].map((ratio) => (
+                <button
+                  key={ratio}
+                  type="button"
+                  className="v2-chip"
+                  data-v2-action={`transfer-quick-pct-${ratio * 100}`}
+                  onClick={() => {
+                    const g = (plan.availableG ?? 0) * ratio
+                    setAmount(g > 0 ? String(Math.round(g * 1000) / 1000) : '')
+                  }}
+                >
+                  {Math.round(ratio * 100)}%
+                </button>
+              ))}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="v2-chip"
+                data-v2-action="transfer-quick-all"
+                aria-label="填入全部可倾倒体积"
+                onClick={() => setAmount(plan.maxMl > 0 ? String(plan.maxMl) : '')}
+              >
+                全部（{trimNumber(plan.maxMl)} mL）
+              </button>
+              {[5, 10, 25].map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className="v2-chip"
+                  data-v2-action={`transfer-quick-${value}`}
+                  aria-label={`填入 ${value} 毫升`}
+                  onClick={() => setAmount(String(value))}
+                >
+                  {value} mL
+                </button>
+              ))}
+            </>
+          )}
         </div>
       </div>
 
       {from && to && (
         <p className="v2-transferSummary">
-          <strong>{plan.phaseLabel}</strong> 可倾倒 {formatVolume(plan.availableMl)} · 目标剩余容量{' '}
-          {Number.isFinite(plan.freeMl) ? formatVolume(plan.freeMl) : '不受限'} · 最多可{POUR_MODE_LABELS[mode]}{' '}
-          {formatVolume(plan.maxMl)}
+          {isSolid ? (
+            <>
+              <strong>固体</strong> 可转移 {trimNumber(plan.availableG ?? 0, 3)} g（约 {trimNumber(plan.availableMmol ?? 0, 2)} mmol）
+            </>
+          ) : (
+            <>
+              <strong>{plan.phaseLabel}</strong> 可倾倒 {formatVolume(plan.availableMl)} · 目标剩余容量{' '}
+              {Number.isFinite(plan.freeMl) ? formatVolume(plan.freeMl) : '不受限'} · 最多可{POUR_MODE_LABELS[mode]}{' '}
+              {formatVolume(plan.maxMl)}
+            </>
+          )}
         </p>
       )}
 
       <PlanHints
         plan={{
-          preview:
-            plan.ok && from && to
-              ? `将${POUR_MODE_LABELS[mode]} ${formatVolume(plan.volumeMl)} ${plan.phaseLabel}：${from.name} → ${to.name}`
-              : undefined,
+          preview: previewText,
           errors: plan.errors,
           warnings: plan.warnings,
         }}

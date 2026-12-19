@@ -316,6 +316,16 @@ export type Command =
   | { type: 'flame-test'; vesselId: number }
   | { type: 'splint-test'; vesselId: number }
   | { type: 'ignite'; vesselId: number }
+  | { type: 'stir'; vesselId: number; intensity?: number; durationS?: number }
+  | { type: 'rotate-vessel'; vesselId: number; angle: number }
+  | { type: 'set-electrolysis'; vesselId: number; active: boolean; voltageV?: number }
+  | { type: 'set-light'; vesselId: number; active: boolean; intensity?: number }
+  | { type: 'set-gas-valves'; vesselId: number; inlet?: boolean; outlet?: boolean }
+  | { type: 'rename-vessel'; vesselId: number; name: string }
+  | { type: 'set-display-flags'; vesselId: number; showEquation?: boolean; showParameters?: boolean; labels?: { top?: string; bottom?: string } }
+  | { type: 'place-stopper'; vesselId: number; upright?: boolean; onTable?: boolean; placement?: 'upright' | 'inverted'; orientation?: 'upright' | 'inverted' }
+  | { type: 'drip'; vesselId: number; fromId?: number; speciesId?: string; volumeMl?: number; touchedWall?: boolean; inserted?: boolean }
+  | { type: 'read-meniscus'; vesselId: number; sight?: 'level' | 'upward' | 'downward' | 'up' | 'down' | '仰视' | '俯视' | '平视' }
   | { type: 'reset' }
 
 export interface StepOutput {

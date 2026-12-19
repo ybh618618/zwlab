@@ -89,8 +89,6 @@ export function applyV2ExtrasToDocument(extras: V2Extras): void {
   root.dataset.v2Bg = extras.background
   root.dataset.v2Eq = extras.equationSymbols
   root.dataset.v2Sci = extras.scientificNotation ? 'true' : 'false'
-  root.dataset.v2Cobalt = extras.cobaltGlass ? 'true' : 'false'
-  root.style.setProperty('--v2-explosion-duration', `${extras.explosionDurationMs}ms`)
 }
 
 const SUBSCRIPTS: Record<string, string> = { '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9' }

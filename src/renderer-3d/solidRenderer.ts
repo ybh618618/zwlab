@@ -86,6 +86,10 @@ export interface SolidPlanOptions {
   radius?: number
   /** Pile height per layer. */
   layerHeight?: number
+  /** Liquid column height above vessel floor for suspended precipitates. */
+  liquidHeight?: number
+  /** Default settling progress (0 = suspended, 1 = fully settled on floor). */
+  settlingProgress?: number
   maxPerMorphology?: Partial<Record<SolidMorphology, number>>
   maxTotal?: number
   scales?: Record<string, number>
@@ -243,15 +247,23 @@ export function planSolidInstances(
       ? radius * (req.morphology === 'foil' || req.morphology === 'block' ? 0.22 : 0.16)
       : radius * 0.075
     const growth = Math.max(0, opts.scales?.[req.solid.speciesId] ?? 1)
+    const isDenseMetal =
+      req.morphology === 'strip' || req.morphology === 'foil' || req.morphology === 'block'
+    const rawSettle = isDenseMetal
+      ? 1
+      : (req.solid.settlingProgress ?? opts.settlingProgress ?? 1)
+    const settle = Math.min(1, Math.max(0, Number.isFinite(rawSettle) ? rawSettle : 1))
+    const suspendHeight = Math.max(0, (opts.liquidHeight ?? radius * 2.1) * (1 - settle))
     const start = list.length
     for (let i = 0; i < req.count; i++) {
       const globalIndex = start + i
       const angle = globalIndex * 2.399963229728653 + random() * 0.35
       const radial = Math.sqrt((globalIndex + 0.5) / Math.max(1, req.count))
       const r = Math.min(1, radial) * radius * (0.82 + random() * 0.16)
-      const pile = Math.max(0, 1 - radial) * radius * 0.35
+      const pile = Math.max(0, 1 - radial) * radius * 0.35 * settle
       const jitter = (random() - 0.5) * layerHeight * 0.45
       const layer = Math.floor(i / Math.max(1, Math.ceil(req.count / 4))) * layerHeight * 0.35
+      const floatY = suspendHeight * (0.12 + random() * 0.85)
       const scaleJitter = 0.72 + random() * 0.55
       const instance: SolidInstance = {
         morphology: req.morphology,
@@ -259,7 +271,7 @@ export function planSolidInstances(
         color,
         position: [
           Math.cos(angle) * r,
-          layer + pile * 0.25 + jitter + baseScale * growth * 0.45,
+          layer + pile * 0.25 + floatY + jitter + baseScale * growth * 0.45,
           Math.sin(angle) * r,
         ],
         rotation: [
@@ -471,12 +483,44 @@ export interface SolidRendererStats {
 
 export interface SolidRendererHandle {
   group: T.Group
-  update(solids: readonly SolidInput[], dt?: number, opts?: { radius?: number }): SolidPlan
-  updateCoatings(coatings: readonly CoatingSpec[], dt?: number): void
+  update(
+    solids: readonly SolidInput[],
+    dt?: number,
+    opts?: { radius?: number; liquidHeight?: number; settlingProgress?: number },
+  ): SolidPlan
+  updateCoatings(coatings: readonly CoatingSpec[], dt?: number, radius?: number): void
   setProgress(speciesId: string, value: number): void
   clear(): void
   stats(): SolidRendererStats
   dispose(): void
+}
+
+function makeMorphologyMaterial(morphology: SolidMorphology): T.MeshStandardMaterial {
+  switch (morphology) {
+    case 'powder':
+      return new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.03 })
+    case 'floc':
+      return new T.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.68,
+        metalness: 0.0,
+        transparent: true,
+        opacity: 0.8,
+        depthWrite: false,
+      })
+    case 'crystal':
+      return new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.14, metalness: 0.18 })
+    case 'granule':
+      return new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.66, metalness: 0.08 })
+    case 'strip':
+      return new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.24, metalness: 0.84 })
+    case 'foil':
+      return new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.18, metalness: 0.9 })
+    case 'block':
+      return new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.42, metalness: 0.45 })
+    case 'coating':
+      return new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.26, metalness: 0.82 })
+  }
 }
 
 export function createSolidRenderer(opts: SolidRendererOptions = {}): SolidRendererHandle {
@@ -484,9 +528,15 @@ export function createSolidRenderer(opts: SolidRendererOptions = {}): SolidRende
   const ownTemplates = !opts.templates
   const templates = opts.templates ?? createSolidGeometryTemplates(tracker)
   const group = new T.Group()
-  const baseMaterial = tracker.trackMaterial(
-    new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.58, metalness: 0.28 }),
-  )
+  const morphMaterials = new Map<SolidMorphology, T.MeshStandardMaterial>()
+  const materialFor = (morphology: SolidMorphology) => {
+    let mat = morphMaterials.get(morphology)
+    if (!mat) {
+      mat = tracker.trackMaterial(makeMorphologyMaterial(morphology))
+      morphMaterials.set(morphology, mat)
+    }
+    return mat
+  }
   const meshes = new Map<SolidMorphology, { mesh: T.InstancedMesh; capacity: number }>()
   const progress = new Map<string, number>()
   const lastSolids = new Map<string, SolidInput>()
@@ -500,6 +550,7 @@ export function createSolidRenderer(opts: SolidRendererOptions = {}): SolidRende
   const dummy = new T.Object3D()
   const color = new T.Color()
   const ownedMaterials: CoatingMaterialHandle[] = []
+  let activeRadius = opts.radius ?? 1
 
   const ensureMesh = (morphology: SolidMorphology, needed: number) => {
     let entry = meshes.get(morphology)
@@ -510,24 +561,30 @@ export function createSolidRenderer(opts: SolidRendererOptions = {}): SolidRende
       entry.mesh.dispose()
       entry.mesh.count = 0
     }
-    const mesh = new T.InstancedMesh(templates.get(morphology), baseMaterial, capacity)
+    const mesh = new T.InstancedMesh(templates.get(morphology), materialFor(morphology), capacity)
     mesh.frustumCulled = false
     mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
     mesh.count = 0
-    mesh.renderOrder = 0
+    mesh.renderOrder = morphology === 'floc' ? 4 : 1
     group.add(mesh)
     entry = { mesh, capacity }
     meshes.set(morphology, entry)
     return entry
   }
 
-  const update = (solids: readonly SolidInput[], dt = 1 / 60, updateOpts: { radius?: number } = {}): SolidPlan => {
+  const update = (
+    solids: readonly SolidInput[],
+    dt = 1 / 60,
+    updateOpts: { radius?: number; liquidHeight?: number; settlingProgress?: number } = {},
+  ): SolidPlan => {
+    if (updateOpts.radius != null && updateOpts.radius > 0) activeRadius = updateOpts.radius
     const active = new Map<string, SolidInput>()
     const coatingInputs: SolidInput[] = []
     for (const solid of solids) {
       if (!(solid.mmol > 0)) continue
       if (solid.coatingOn || solid.morphology === 'coating') {
-        coatingInputs.push(solid)
+        // Wall coatings (e.g. silver mirror) are rendered directly on the inner glass wall in units.ts.
+        if (solid.coatingOn !== 'wall') coatingInputs.push(solid)
         continue
       }
       active.set(solid.speciesId, solid)
@@ -545,7 +602,9 @@ export function createSolidRenderer(opts: SolidRendererOptions = {}): SolidRende
     const scales: Record<string, number> = {}
     for (const [id, value] of progress) scales[id] = value
     const plan = planSolidInstances([...active.values()], {
-      radius: updateOpts.radius ?? opts.radius ?? 1,
+      radius: activeRadius,
+      liquidHeight: updateOpts.liquidHeight,
+      settlingProgress: updateOpts.settlingProgress,
       maxPerMorphology: opts.capacity
         ? Object.fromEntries(SOLID_MORPHOLOGIES.map((m) => [m, Math.min(opts.capacity!, SOLID_MORPHOLOGY_CAPS[m])]))
         : undefined,
@@ -576,14 +635,16 @@ export function createSolidRenderer(opts: SolidRendererOptions = {}): SolidRende
       if (entry.mesh.instanceColor) entry.mesh.instanceColor.needsUpdate = true
     }
     const derivedCoatings = coatingInputs.flatMap((solid) => {
-      const spec = coatingFromSolid(solid)
+      const substrate = active.get(solid.coatingOn!)
+      const spec = coatingFromSolid(solid, { substrateMorphology: substrate?.morphology })
       return spec ? [spec] : []
     })
-    if (derivedCoatings.length) updateCoatings(derivedCoatings, dt)
+    if (derivedCoatings.length || coatings.length) updateCoatings(derivedCoatings, dt, activeRadius)
     return plan
   }
 
-  const updateCoatings = (specs: readonly CoatingSpec[], dt = 1 / 60) => {
+  const updateCoatings = (specs: readonly CoatingSpec[], dt = 1 / 60, radiusOverride?: number) => {
+    const r = radiusOverride != null && radiusOverride > 0 ? radiusOverride : activeRadius
     const limited = specs.slice(0, 4)
     for (let i = 0; i < limited.length; i++) {
       const spec = limited[i]
@@ -595,9 +656,9 @@ export function createSolidRenderer(opts: SolidRendererOptions = {}): SolidRende
           tracker,
         )
         ownedMaterials.push(handle)
-        const mesh = new T.Mesh(templates.get(spec.substrateMorphology ?? 'block'), handle.material)
+        const mesh = new T.Mesh(templates.get(spec.substrateMorphology ?? 'strip'), handle.material)
         mesh.visible = false
-        mesh.renderOrder = 1
+        mesh.renderOrder = 2
         group.add(mesh)
         entry = { mesh, handle, coverage: 0, target: spec.coverage, geometry: null }
         coatings[i] = entry
@@ -610,14 +671,15 @@ export function createSolidRenderer(opts: SolidRendererOptions = {}): SolidRende
       entry.target = target
       entry.coverage = approach(entry.coverage, target, Math.min(0.25, Math.max(0, dt)), 6)
       entry.handle.setCoverage(entry.coverage)
-      const geometry = templates.get(spec.substrateMorphology ?? 'block')
+      const geometry = templates.get(spec.substrateMorphology ?? 'strip')
       if (entry.geometry !== geometry) {
         entry.mesh.geometry = geometry
         entry.geometry = geometry
       }
-      const scale = opts.radius ? Math.max(0.2, opts.radius * 0.26) : 0.45
+      const scale = Math.max(1.2, r * 0.34)
       entry.mesh.scale.setScalar(scale * (0.85 + entry.coverage * 0.15))
-      entry.mesh.position.set((i % 2) * scale * 1.4 - scale * 0.7, scale * 0.55, 0)
+      entry.mesh.position.set((i % 2) * scale * 1.4 - (limited.length > 1 ? scale * 0.7 : 0), scale * 0.52, 0)
+      entry.mesh.rotation.set(0.18, 0.45 * (i + 1), 0.72)
       entry.mesh.visible = true
     }
     for (let i = limited.length; i < coatings.length; i++) {
@@ -672,7 +734,8 @@ export function createSolidRenderer(opts: SolidRendererOptions = {}): SolidRende
       coatings.length = 0
       ownedMaterials.length = 0
       if (ownTemplates) templates.dispose()
-      tracker.releaseMaterial(baseMaterial)
+      for (const mat of morphMaterials.values()) tracker.releaseMaterial(mat)
+      morphMaterials.clear()
     },
   }
 }

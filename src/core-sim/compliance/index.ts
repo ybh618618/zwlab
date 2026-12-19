@@ -249,9 +249,23 @@ export function diagnoseAction(state: WorldState, action: ComplianceAction): Com
     const sealed = actionField(action, 'sealed') === true
     const vessel = vesselOf(state, vesselId)
     if (sealed && vessel) {
-      const toxic = Object.keys(vessel.chem.gasMmol).some((id) => isToxicGas(id) && vessel.chem.gasMmol[id] > 0)
-      if (!toxic) {
-        // Correctly sealing a vessel is an info-level good practice record only in guided mode.
+      const heating = !!vessel.heat?.active || vessel.chem.temperatureC >= 80
+      const hasGas = Object.values(vessel.chem.gasMmol).some((m) => m > 0.05)
+      if (heating) {
+        push({ severity: 'danger', code: 'seal-while-heating', title: '加热中密封容器', detail: `${vessel.name}正在受热或高温状态，严禁密闭以防内部气压骤升引发爆炸。`, vesselId: vessel.id })
+      } else if (hasGas && !getApparatus(vessel.key)?.sealable) {
+        push({ severity: 'warning', code: 'seal-unsealable', title: '敞口仪器不宜密封', detail: `${vessel.name}为敞口仪器，不支持密闭操作。`, vesselId: vessel.id })
+      }
+    }
+  }
+
+  if (type === 'toggle-heat') {
+    const vessel = vesselOf(state, vesselId)
+    const active = actionField(action, 'active') === true
+    if (vessel && vessel.key === 'tube' && active) {
+      const vol = (vessel.chem.aqueous?.volumeMl ?? 0) + (vessel.chem.organic?.volumeMl ?? 0)
+      if (vessel.capMl > 0 && vol > vessel.capMl / 3) {
+        push({ severity: 'warning', code: 'tube-liquid-over-third', title: '试管内液体超过容积的1/3', detail: '加热试管中液体时，液量不应超过试管容积的1/3，防止沸腾喷溅伤人。', vesselId: vessel.id })
       }
     }
   }

@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { innerRadius, lathe, vesselProfile, wallGeometry, type Profile } from './vessels'
+import { innerRadius, lathe, outerRadius, vesselProfile, wallGeometry, type Profile } from './vessels'
 import { ResourceTracker, type Disposable } from './resources'
 
 export const VOLUME_TABLE_SEGMENTS = 256
@@ -34,13 +34,21 @@ export interface GraduationSpec {
   major: number
   minor?: number
   single?: boolean
+  /** Top-down scale (0 at top, capMl at bottom above stopcock) for burettes. */
+  topDown?: boolean
+  /** Minimum height (vessel coords) keeping scale strictly above stopcock. */
+  minY?: number
+  /** Maximum height (vessel coords) for top-down zero mark. */
+  maxY?: number
 }
 
 export const GRADUATION_SPECS: Record<string, GraduationSpec> = {
   beaker: { major: 0.1, minor: 0.05 },
+  flask: { major: 0.2, minor: 0.1 },
+  sep: { major: 0.2, minor: 0.1 },
   cylinder: { major: 0.1, minor: 0.02 },
-  buret: { major: 0.1, minor: 0.02 },
-  rubberBuret: { major: 0.1, minor: 0.02 },
+  buret: { major: 0.1, minor: 0.02, topDown: true, minY: 70, maxY: 304 },
+  rubberBuret: { major: 0.1, minor: 0.02, topDown: true, minY: 70, maxY: 304 },
   syringe: { major: 0.1, minor: 0.05 },
   vol: { major: 1, single: true },
   pipette: { major: 1, single: true },
@@ -210,6 +218,26 @@ export function volumeMarks(key: string, capMl: number, table?: VolumeTable): Vo
   const minor = spec.minor ?? major / 5
   const steps = Math.max(1, Math.round(1 / minor))
   const majorEvery = Math.max(1, Math.round(major / minor))
+  if (spec.topDown) {
+    // Burette scale: 0 near top, increasing downward to capMl strictly above stopcock (y > stopcockY ~52).
+    const yBottom = spec.minY ?? Math.max(tbl.yMin + 12, 70)
+    const yTop = spec.maxY ?? Math.max(yBottom + 40, tbl.yMax - 12)
+    for (let i = 0; i <= steps; i++) {
+      const fraction = i / steps
+      const isMajor = i % majorEvery === 0
+      const volumeMl = capMl * fraction
+      const y = yTop - fraction * (yTop - yBottom)
+      marks.push({
+        fraction,
+        volumeMl,
+        y,
+        label: isMajor ? formatMl(volumeMl) : '',
+        major: isMajor,
+      })
+    }
+    marks.sort((a, b) => a.y - b.y)
+    return marks
+  }
   for (let i = 1; i <= steps; i++) {
     const fraction = i / steps
     const isMajor = i % majorEvery === 0
@@ -477,12 +505,15 @@ export const LIQUID_FRAGMENT_SHADER = [
   'uniform float uOpacity;',
   'uniform float uMeniscus;',
   'uniform float uTime;',
+  'uniform float uAgitation;',
+  'uniform float uTurbidity;',
   'varying vec3 vWorldPos;',
   'varying vec3 vWorldNormal;',
   'varying vec3 vLocalPos;',
   'void main() {',
-  // World-space horizontal clipping: discard everything above the plane.
-  '  float above = dot(vWorldPos - uPlanePoint, uPlaneNormal);',
+  // World-space horizontal clipping with subtle ripple when boiling/stirring.
+  '  float wave = uAgitation * 1.4 * (sin(vWorldPos.x * 0.19 + uTime * 7.5) * cos(vWorldPos.z * 0.17 - uTime * 6.2));',
+  '  float above = dot(vWorldPos - uPlanePoint, uPlaneNormal) - wave;',
   '  if (above > 0.0) discard;',
   '  if (vWorldPos.y < uLowerY) discard;',
   '  vec3 N = normalize(vWorldNormal);',
@@ -494,9 +525,12 @@ export const LIQUID_FRAGMENT_SHADER = [
   '  float band = smoothstep(0.0, max(0.001, uMeniscus), depth);',
   '  float deepMix = clamp(depth / (uMeniscus * 3.0 + 1.0), 0.0, 1.0) * 0.35;',
   '  vec3 col = mix(uColor, uDeepColor, deepMix);',
-  '  float shimmer = 0.035 * sin((vWorldPos.y + vWorldPos.x * 0.5) * 0.12 + uTime * 0.8) * band;',
-  '  col = col * (0.86 + 0.14 * band) + vec3(fresnel * 0.32) + vec3(shimmer);',
-  '  float alpha = clamp(uOpacity * (0.92 + 0.08 * band) + fresnel * 0.12, 0.0, 0.95);',
+  '  float swirl = sin(vWorldPos.y * 0.14 + uTime * (1.2 + uAgitation * 4.5)) * cos(vWorldPos.x * 0.11 - uTime * (0.9 + uAgitation * 3.0));',
+  '  float cloud = uTurbidity * (0.18 + 0.12 * swirl);',
+  '  col = mix(col, mix(col, vec3(0.95, 0.96, 0.97), 0.55), clamp(cloud, 0.0, 0.65));',
+  '  float shimmer = (0.032 + 0.045 * uAgitation) * sin((vWorldPos.y + vWorldPos.x * 0.5) * 0.12 + uTime * (1.2 + uAgitation * 5.0)) * band;',
+  '  col = col * (0.86 + 0.14 * band) + vec3(fresnel * 0.30) + vec3(shimmer);',
+  '  float alpha = clamp(uOpacity * (0.90 + 0.10 * band) + uTurbidity * 0.28 + fresnel * 0.12, 0.0, 0.95);',
   '  gl_FragColor = vec4(col, alpha);',
   '  #include <colorspace_fragment>',
   '}',
@@ -513,6 +547,8 @@ export function createLiquidMaterial(): T.ShaderMaterial {
       uOpacity: { value: 0.35 },
       uMeniscus: { value: 5 },
       uTime: { value: 0 },
+      uAgitation: { value: 0 },
+      uTurbidity: { value: 0 },
     },
     vertexShader: LIQUID_VERTEX_SHADER,
     fragmentShader: LIQUID_FRAGMENT_SHADER,
@@ -530,6 +566,8 @@ export interface LiquidMaterialParams {
   lowerWorldY?: number
   meniscus?: number
   time?: number
+  agitation?: number
+  turbidity?: number
 }
 
 export function updateLiquidMaterial(material: T.ShaderMaterial, params: LiquidMaterialParams) {
@@ -549,10 +587,12 @@ export function updateLiquidMaterial(material: T.ShaderMaterial, params: LiquidM
   if (params.lowerWorldY !== undefined) u.uLowerY.value = params.lowerWorldY
   if (params.meniscus !== undefined) u.uMeniscus.value = params.meniscus
   if (params.time !== undefined) u.uTime.value = params.time
+  if (params.agitation !== undefined && u.uAgitation) u.uAgitation.value = clamp01(params.agitation)
+  if (params.turbidity !== undefined && u.uTurbidity) u.uTurbidity.value = clamp01(params.turbidity)
 }
 
 /** Static inner-cavity geometry clipped in the shader (never rebuilt per volume). */
-export function createLiquidGeometry(profile: Profile, segments = 28): T.BufferGeometry {
+export function createLiquidGeometry(profile: Profile, segments = 40): T.BufferGeometry {
   const inner = profile.inner
   const top = inner.at(-1)![1]
   return lathe([...inner, [0, top]], segments)
@@ -596,12 +636,20 @@ export function createMeniscusMaterial(): T.ShaderMaterial {
       uColor: { value: new T.Color('#89c6e9') },
       uOpacity: { value: 0.55 },
       uTime: { value: 0 },
+      uAgitation: { value: 0 },
     },
     vertexShader: [
+      'uniform float uTime;',
+      'uniform float uAgitation;',
       'varying vec3 vWorldPos;',
       'varying vec3 vWorldNormal;',
+      'varying float vRadial;',
       'void main() {',
-      '  vec4 wp = modelMatrix * vec4(position, 1.0);',
+      '  vRadial = length(position.xz);',
+      '  vec3 p = position;',
+      '  float ripple = (0.004 + 0.032 * uAgitation) * sin(vRadial * 14.0 - uTime * (2.6 + 6.5 * uAgitation));',
+      '  p.y += ripple * (1.0 - 0.35 * vRadial);',
+      '  vec4 wp = modelMatrix * vec4(p, 1.0);',
       '  vWorldPos = wp.xyz;',
       '  vWorldNormal = normalize(mat3(modelMatrix) * normal);',
       '  gl_Position = projectionMatrix * viewMatrix * wp;',
@@ -611,19 +659,22 @@ export function createMeniscusMaterial(): T.ShaderMaterial {
       'uniform vec3 uColor;',
       'uniform float uOpacity;',
       'uniform float uTime;',
+      'uniform float uAgitation;',
       'varying vec3 vWorldPos;',
       'varying vec3 vWorldNormal;',
+      'varying float vRadial;',
       'void main() {',
       '  vec3 N = normalize(vWorldNormal);',
       '  if (!gl_FrontFacing) N = -N;',
       '  vec3 L = normalize(vec3(0.35, 0.9, 0.45));',
       '  vec3 V = normalize(cameraPosition - vWorldPos);',
       '  float diff = 0.55 + 0.45 * max(dot(N, L), 0.0);',
-      '  float spec = pow(max(dot(reflect(-L, N), V), 0.0), 24.0);',
+      '  float spec = pow(max(dot(reflect(-L, N), V), 0.0), 28.0);',
       '  float fres = pow(1.0 - max(dot(N, V), 0.0), 2.0);',
-      '  float ripple = 0.025 * sin(uTime * 1.4);',
-      '  vec3 col = uColor * diff + vec3(0.9, 0.97, 1.0) * (spec * 0.55 + fres * 0.2 + ripple);',
-      '  float alpha = uOpacity * (0.55 + 0.35 * fres + 0.1 * diff);',
+      '  float ring = smoothstep(0.84, 1.0, vRadial) * 0.28;',
+      '  float ripple = (0.025 + 0.05 * uAgitation) * sin(vRadial * 12.0 - uTime * (2.0 + 5.0 * uAgitation));',
+      '  vec3 col = uColor * diff + vec3(0.94, 0.98, 1.0) * (spec * 0.65 + fres * 0.22 + ring + ripple);',
+      '  float alpha = uOpacity * (0.58 + 0.32 * fres + 0.1 * diff) + ring * 0.25;',
       '  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.95));',
       '  #include <colorspace_fragment>',
       '}',
@@ -662,7 +713,15 @@ export function createLiquidSurface(): LiquidSurfaceHandle {
 
 export function updateLiquidSurface(
   surface: LiquidSurfaceHandle,
-  params: { center: T.Vector3; radius: number; color: string; opacity: number; time?: number; squash?: number },
+  params: {
+    center: T.Vector3
+    radius: number
+    color: string
+    opacity: number
+    time?: number
+    squash?: number
+    agitation?: number
+  },
 ) {
   const { mesh, material } = surface
   const squash = params.squash ?? 1
@@ -671,6 +730,9 @@ export function updateLiquidSurface(
   material.uniforms.uColor.value.set(params.color)
   material.uniforms.uOpacity.value = clamp01(params.opacity * 0.92)
   if (params.time !== undefined) material.uniforms.uTime.value = params.time
+  if (params.agitation !== undefined && material.uniforms.uAgitation) {
+    material.uniforms.uAgitation.value = clamp01(params.agitation)
+  }
   mesh.visible = params.radius > 0.01
 }
 
@@ -945,20 +1007,25 @@ export function createVesselMesh(opts: VesselMeshOptions): VesselMeshHandle {
   }
 }
 
-/** Build line-segment geometry for real volume graduations (coloured major/minor rings). */
-export function buildVolumeMarkGeometry(profile: Profile, marks: readonly VolumeMark[]): T.BufferGeometry {
+/** Build line-segment geometry for real volume graduations etched on the OUTER glass wall. */
+export function buildVolumeMarkGeometry(
+  profile: Profile,
+  marks: readonly VolumeMark[],
+  opts: { darkTheme?: boolean } = {},
+): T.BufferGeometry {
   const positions: number[] = []
   const colors: number[] = []
-  const majorColor: [number, number, number] = [0.86, 0.97, 1]
-  const minorColor: [number, number, number] = [0.62, 0.82, 0.93]
+  const dark = opts.darkTheme ?? false
+  const majorColor: [number, number, number] = dark ? [0.92, 0.97, 1] : [0.16, 0.25, 0.36]
+  const minorColor: [number, number, number] = dark ? [0.68, 0.80, 0.90] : [0.32, 0.43, 0.56]
   const single = marks.length === 1
   for (const mark of marks) {
-    const r = Math.max(0.5, innerRadius(profile, mark.y) + 0.35)
+    const r = Math.max(0.5, outerRadius(profile, mark.y) + 0.35)
     const color = mark.major ? majorColor : minorColor
     const y = mark.y
     if (single) {
       // Calibration ring (volumetric flask / pipette) wraps the full neck.
-      const segments = 40
+      const segments = 48
       for (let i = 0; i < segments; i++) {
         const a0 = (i / segments) * Math.PI * 2
         const a1 = ((i + 1) / segments) * Math.PI * 2
@@ -970,9 +1037,9 @@ export function buildVolumeMarkGeometry(profile: Profile, marks: readonly Volume
       colors.push(...color, ...color)
       continue
     }
-    // Graduated vessels: curved tick marks on the front (+Z) face.
-    const half = mark.major ? 0.15 : 0.085
-    const steps = mark.major ? 4 : 2
+    // Graduated vessels: curved tick marks on the front (+Z) outer wall.
+    const half = mark.major ? 0.19 : 0.1
+    const steps = mark.major ? 6 : 3
     for (let i = 0; i < steps; i++) {
       const a0 = -half + (i / steps) * half * 2
       const a1 = -half + ((i + 1) / steps) * half * 2
@@ -985,4 +1052,101 @@ export function buildVolumeMarkGeometry(profile: Profile, marks: readonly Volume
   geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
   geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
   return geometry
+}
+
+/** Build a curved decal strip wrapping the front outer wall from yMin..yMax for numeric labels or reagent labels. */
+export function buildCurvedLabelGeometry(
+  profile: Profile,
+  yMin: number,
+  yMax: number,
+  arcRadians = 0.9,
+  offset = 0.55,
+  ySegments = 14,
+  xSegments = 12,
+): T.BufferGeometry {
+  const positions: number[] = []
+  const uvs: number[] = []
+  const indices: number[] = []
+  for (let iy = 0; iy <= ySegments; iy++) {
+    const v = iy / ySegments
+    const y = yMin + v * (yMax - yMin)
+    const r = Math.max(1, outerRadius(profile, y) + offset)
+    for (let ix = 0; ix <= xSegments; ix++) {
+      const u = ix / xSegments
+      const angle = (u - 0.5) * arcRadians
+      positions.push(Math.sin(angle) * r, y, Math.cos(angle) * r)
+      uvs.push(u, v)
+    }
+  }
+  const stride = xSegments + 1
+  for (let iy = 0; iy < ySegments; iy++) {
+    for (let ix = 0; ix < xSegments; ix++) {
+      const a = iy * stride + ix
+      const b = a + stride
+      indices.push(a, a + 1, b + 1, a, b + 1, b)
+    }
+  }
+  const geometry = new T.BufferGeometry()
+  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2))
+  geometry.setIndex(indices)
+  geometry.computeVertexNormals()
+  return geometry
+}
+
+/** Create a crisp etched numeric graduation CanvasTexture for a graduated vessel (returns null without DOM). */
+export function createGraduationLabelTexture(
+  key: string,
+  capMl: number,
+  marks: readonly VolumeMark[],
+  yMin: number,
+  yMax: number,
+  darkTheme = false,
+): T.CanvasTexture | null {
+  if (typeof document === 'undefined' || !marks.length || yMax <= yMin) return null
+  const width = 256
+  const height = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.clearRect(0, 0, width, height)
+  const ink = darkTheme ? 'rgba(235, 246, 255, 0.92)' : 'rgba(24, 42, 64, 0.88)'
+  const minorInk = darkTheme ? 'rgba(205, 226, 242, 0.65)' : 'rgba(42, 62, 86, 0.60)'
+  ctx.lineCap = 'round'
+  const isNarrow = key === 'buret' || key === 'rubberBuret' || key === 'pipette' || key === 'syringe'
+  const fontSize = isNarrow ? 26 : 24
+  ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  const topMark = marks.reduce((best, m) => (m.y > best.y ? m : best), marks[0])
+  for (const mark of marks) {
+    const t = (mark.y - yMin) / (yMax - yMin)
+    const py = Math.round((1 - t) * (height - 28) + 14)
+    ctx.strokeStyle = mark.major ? ink : minorInk
+    ctx.lineWidth = mark.major ? 3.2 : 1.8
+    const tickStart = isNarrow ? width * 0.14 : width * 0.24
+    const tickEnd = mark.major ? (isNarrow ? width * 0.44 : width * 0.48) : (isNarrow ? width * 0.30 : width * 0.38)
+    ctx.beginPath()
+    ctx.moveTo(tickStart, py)
+    ctx.lineTo(tickEnd, py)
+    ctx.stroke()
+    if (mark.major && mark.label) {
+      ctx.fillStyle = ink
+      const showUnit = marks.length === 1 || (!isNarrow && mark === topMark && !mark.label.includes('mL'))
+      const text = showUnit ? `${mark.label} mL` : mark.label
+      ctx.fillText(text, tickEnd + 8, py)
+    }
+  }
+  if (isNarrow && marks.length > 1) {
+    ctx.fillStyle = ink
+    ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace'
+    ctx.textAlign = 'center'
+    ctx.fillText(`${Math.round(capMl)} mL`, width * 0.5, 16)
+  }
+  const texture = new T.CanvasTexture(canvas)
+  texture.colorSpace = T.SRGBColorSpace
+  texture.needsUpdate = true
+  return texture
 }

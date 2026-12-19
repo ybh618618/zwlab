@@ -1,5 +1,6 @@
 import type { SensorSample, SimEvent, WorldState, WorldVessel } from '../types'
 import { gasPressure } from '../solvers/gasNetwork'
+import { solvePH } from '../solvers/equilibrium'
 
 export const ION_CONDUCTIVITY: Record<string, number> = {
   H: 349.8, OH: 198.0, Na: 50.1, K: 73.5, Li: 38.7, NH4: 73.5, Ba: 127.2, Ca: 119.0,
@@ -146,47 +147,16 @@ export function computeConductivity(vessel: WorldVessel): number {
   return Math.max(0, kappa) + 0.001
 }
 
-/** Approximate pH from strong/weak ion budgets. */
+/** Equilibrium pH computed via charge balance (handles salt hydrolysis, buffers, polyprotic acids, and Kw(T)). */
 export function computePH(vessel: WorldVessel): number | null {
   const aq = vessel.chem.aqueous
   if (!aq || aq.volumeMl <= 0) return null
-  const budget = ionBudget(vessel)
-  const H = budget.ions.H ?? 0
-  const OH = budget.ions.OH ?? 0
-  const volumeMl = budget.volumeMl
-  if (H > OH && H - OH > 1e-9) return clampPH(-Math.log10((H - OH) / volumeMl))
-  if (OH > H && OH - H > 1e-9) return clampPH(14 + Math.log10((OH - H) / volumeMl))
-  // Weak acid/base or pure water.
-  if (budget.weakH > 0 || budget.weakBase > 0) {
-    const netWeak = budget.weakH - budget.weakBase
-    if (netWeak > 1e-9) {
-      // Recalculate weak acid pH from total concentration using Ka approximations.
-      let Hplus = 0
-      for (const [speciesId, mmol] of Object.entries(aq.species)) {
-        const weak = WEAK_ACIDS[speciesId]
-        if (!weak) continue
-        const cM = mmol / volumeMl
-        const ka = Math.pow(10, -weak.pKa)
-        if (weak.ions[1] === 'OH') continue
-        Hplus += Math.sqrt(Math.max(0, ka * cM))
-      }
-      if (Hplus > 0) return clampPH(-Math.log10(Math.max(Hplus, 1e-7)))
-      return 7
-    }
-    if (netWeak < -1e-9) {
-      let OHminus = 0
-      for (const [speciesId, mmol] of Object.entries(aq.species)) {
-        const weak = WEAK_ACIDS[speciesId]
-        if (!weak || weak.ions[1] !== 'OH') continue
-        const cM = mmol / volumeMl
-        const kb = Math.pow(10, -(14 - weak.pKa))
-        OHminus += Math.sqrt(Math.max(0, kb * cM))
-      }
-      if (OHminus > 0) return clampPH(14 + Math.log10(Math.max(OHminus, 1e-7)))
-      return 7
-    }
+  const speciesM: Record<string, number> = {}
+  for (const [id, mmol] of Object.entries(aq.species)) {
+    if (mmol > 0 && id !== 'H2O') speciesM[id] = mmol / aq.volumeMl
   }
-  return 7
+  const ph = solvePH({ species: speciesM }, vessel.chem.temperatureC ?? 25)
+  return clampPH(ph)
 }
 
 function clampPH(value: number): number {
@@ -194,47 +164,128 @@ function clampPH(value: number): number {
   return Math.max(0, Math.min(14, value))
 }
 
-/** Cell voltage (V) from an active voltage probe and Nernst-like metal-ion activity. */
-export function computeVoltage(vessel: WorldVessel): number {
+const STANDARD_POTENTIAL_V: Record<string, { e0: number; ion: string; n: number }> = {
+  Mg: { e0: -2.37, ion: 'Mg', n: 2 },
+  Al: { e0: -1.66, ion: 'Al', n: 3 },
+  Zn: { e0: -0.76, ion: 'Zn', n: 2 },
+  Fe: { e0: -0.44, ion: 'Fe2', n: 2 },
+  Pb: { e0: -0.13, ion: 'Pb', n: 2 },
+  Cu: { e0: 0.34, ion: 'Cu', n: 2 },
+  Ag: { e0: 0.80, ion: 'Ag', n: 1 },
+}
+
+function electrodeMetalsIn(vessel: WorldVessel): string[] {
+  const out: string[] = []
+  for (const s of vessel.chem.solids) {
+    if (s.mmol <= 1e-9) continue
+    const base = s.speciesId.split(':')[0]
+    if (STANDARD_POTENTIAL_V[base] && !out.includes(base)) out.push(base)
+  }
+  return out
+}
+
+function halfCellPotential(metal: string, vessel: WorldVessel): number {
+  const info = STANDARD_POTENTIAL_V[metal]
+  if (!info) return 0
+  const budget = ionBudget(vessel)
+  const c = budget.volumeMl > 0 ? Math.max(1e-6, (budget.ions[info.ion] ?? 0) / budget.volumeMl) : 1e-6
+  // E = E° - (0.05916 / n) * log10(1 / [M^n+]) = E° + (0.05916 / n) * log10([M^n+])
+  return info.e0 + (0.05916 / info.n) * Math.log10(c)
+}
+
+function findGalvanicPartner(state: WorldState | undefined, vessel: WorldVessel): WorldVessel | undefined {
+  if (!state) return undefined
+  // Check two vessels connected via a saltBridge node (wire or mount edges).
+  const bridgeIds = new Set<number>()
+  for (const edge of state.graph.edges) {
+    if (edge.from.vesselId !== vessel.id && edge.to.vesselId !== vessel.id) continue
+    const otherId = edge.from.vesselId === vessel.id ? edge.to.vesselId : edge.from.vesselId
+    const other = state.vessels.find((v) => v.id === otherId)
+    if (other?.key === 'saltBridge') bridgeIds.add(other.id)
+  }
+  if (bridgeIds.size === 0) return undefined
+  for (const edge of state.graph.edges) {
+    if (bridgeIds.has(edge.from.vesselId) && edge.to.vesselId !== vessel.id) {
+      const candidate = state.vessels.find((v) => v.id === edge.to.vesselId)
+      if (candidate?.chem.aqueous && candidate.chem.aqueous.volumeMl > 0) return candidate
+    }
+    if (bridgeIds.has(edge.to.vesselId) && edge.from.vesselId !== vessel.id) {
+      const candidate = state.vessels.find((v) => v.id === edge.from.vesselId)
+      if (candidate?.chem.aqueous && candidate.chem.aqueous.volumeMl > 0) return candidate
+    }
+  }
+  return undefined
+}
+
+/** Cell voltage (V) from an active voltage probe and Nernst equation (E = E° - (0.05916/n) log10 Q). */
+export function computeVoltage(vessel: WorldVessel, state?: WorldState): number {
   if (!(vessel.probe?.kind === 'voltage' && vessel.probe.active)) return 0
   const aq = vessel.chem.aqueous
   if (!aq || aq.volumeMl <= 0) return 0
   const budget = ionBudget(vessel)
   const concentration = (ion: string) => (budget.ions[ion] ?? 0) / budget.volumeMl
-  const solids = new Set(vessel.chem.solids.map((s) => s.speciesId))
-  const solid = (id: string) => solids.has(id) || solids.has(`${id}:piece`) || solids.has(`${id}:powder`)
-  let e0: number | undefined
-  let activity = 0
-  let nElectrons = 2
-  if ((solid('Zn') && concentration('Cu') > 0) || (solid('Cu') && concentration('Zn') > 0)) {
-    e0 = 1.1; activity = Math.max(concentration('Cu'), concentration('Zn')); nElectrons = 2
-  } else if ((solid('Cu') && concentration('Ag') > 0) || (solid('Ag') && concentration('Cu') > 0)) {
-    e0 = 0.46; activity = Math.max(concentration('Ag'), concentration('Cu')); nElectrons = 1
-  } else if ((solid('Fe') && concentration('Cu') > 0) || (solid('Cu') && concentration('Fe2') > 0)) {
-    e0 = 0.78; activity = Math.max(concentration('Cu'), concentration('Fe2')); nElectrons = 2
-  } else if ((solid('Fe') && concentration('H') > 0) || concentration('H') > 0) {
-    e0 = 0.44; activity = concentration('H'); nElectrons = 2
-  } else {
-    // Generic electrode response driven by dominant metal-ion concentration.
-    const metals = ['Cu', 'Ag', 'Zn', 'Fe2', 'Fe3', 'Pb', 'H'] as const
-    for (const metal of metals) {
-      const c = concentration(metal)
-      if (c > activity) { activity = c; e0 = metal === 'H' ? 0.44 : 0.5; nElectrons = metal === 'Fe3' ? 1 : 2 }
+  const metals = electrodeMetalsIn(vessel)
+
+  // Two-vessel galvanic cell connected via saltBridge
+  const partner = findGalvanicPartner(state, vessel)
+  if (partner && metals.length > 0) {
+    const partnerMetals = electrodeMetalsIn(partner)
+    if (partnerMetals.length > 0) {
+      const e1 = halfCellPotential(metals[0], vessel)
+      const e2 = halfCellPotential(partnerMetals[0], partner)
+      return Math.max(0, Math.min(3.5, Math.abs(e1 - e2)))
     }
   }
-  if (e0 === undefined || activity <= 0) return 0
-  const voltage = e0 + (0.05916 / nElectrons) * Math.log10(Math.max(activity, 1e-6))
-  return Math.max(0, Math.min(3, voltage))
+
+  // Single-vessel cell requires at least one metallic electrode.
+  if (metals.length === 0) return 0
+
+  const solid = (id: string) => metals.includes(id)
+  if (solid('Zn') && (concentration('Cu') > 0 || concentration('Zn') > 0)) {
+    const cCu = Math.max(concentration('Cu'), 1e-6)
+    const cZn = Math.max(concentration('Zn'), 1e-6)
+    const Q = cZn / cCu
+    return Math.max(0, Math.min(3, 1.10 - (0.05916 / 2) * Math.log10(Q)))
+  }
+  if (solid('Cu') && (concentration('Ag') > 0 || concentration('Cu') > 0)) {
+    const cAg = Math.max(concentration('Ag'), 1e-6)
+    const cCu = Math.max(concentration('Cu'), 1e-6)
+    const Q = cCu / (cAg * cAg)
+    return Math.max(0, Math.min(3, 0.46 - (0.05916 / 2) * Math.log10(Q)))
+  }
+  if (solid('Fe') && (concentration('Cu') > 0 || concentration('Fe2') > 0)) {
+    const cCu = Math.max(concentration('Cu'), 1e-6)
+    const cFe = Math.max(concentration('Fe2'), 1e-6)
+    const Q = cFe / cCu
+    return Math.max(0, Math.min(3, 0.78 - (0.05916 / 2) * Math.log10(Q)))
+  }
+  if (solid('Zn') && concentration('H') > 0) {
+    const cH = Math.max(concentration('H'), 1e-6)
+    const cZn = Math.max(concentration('Zn'), 1e-6)
+    const Q = cZn / (cH * cH)
+    return Math.max(0, Math.min(3, 0.76 - (0.05916 / 2) * Math.log10(Q)))
+  }
+  if (solid('Fe') && concentration('H') > 0) {
+    const cH = Math.max(concentration('H'), 1e-6)
+    const cFe = Math.max(concentration('Fe2'), 1e-6)
+    const Q = cFe / (cH * cH)
+    return Math.max(0, Math.min(3, 0.44 - (0.05916 / 2) * Math.log10(Q)))
+  }
+  if (metals.length >= 2) {
+    const potentials = metals.map((m) => halfCellPotential(m, vessel))
+    return Math.max(0, Math.min(3.5, Math.max(...potentials) - Math.min(...potentials)))
+  }
+  return 0
 }
 
 /** Current (mA) through the virtual cell: grows with voltage and conductivity. */
-export function computeCurrent(vessel: WorldVessel): number {
-  const voltage = computeVoltage(vessel)
+export function computeCurrent(vessel: WorldVessel, state?: WorldState): number {
+  const voltage = computeVoltage(vessel, state)
   if (voltage <= 0) return 0
   return voltage * Math.max(0.001, computeConductivity(vessel)) * 2
 }
 
-export interface SensorSampleOptions { ph?: boolean; conductivity?: boolean; voltage?: boolean }
+export interface SensorSampleOptions { ph?: boolean; conductivity?: boolean; voltage?: boolean; state?: WorldState }
 
 export function sampleVessel(vessel: WorldVessel, t: number, opts: SensorSampleOptions = {}): SensorSample {
   const sample: SensorSample = { t, temperatureC: vessel.chem.temperatureC, pressureKPa: vessel.chem.pressureKPa > 0 ? vessel.chem.pressureKPa : gasPressure(vessel) }
@@ -244,10 +295,10 @@ export function sampleVessel(vessel: WorldVessel, t: number, opts: SensorSampleO
   }
   if (opts.conductivity !== false && vessel.chem.aqueous && vessel.chem.aqueous.volumeMl > 0) sample.conductivity = computeConductivity(vessel)
   if (opts.voltage !== false) {
-    const voltage = computeVoltage(vessel)
+    const voltage = computeVoltage(vessel, opts.state)
     if (voltage !== 0) {
       sample.voltage = voltage
-      sample.current = computeCurrent(vessel)
+      sample.current = computeCurrent(vessel, opts.state)
     }
   }
   return sample
@@ -289,6 +340,7 @@ export function recordSensorSamples(stateInput: WorldState, dtSeconds: number, e
       ph: kind === 'ph',
       conductivity: kind === 'conductivity',
       voltage: kind === 'voltage',
+      state,
     })
     // Keep temperature and pressure available on every sample but only store the channel's primary reading.
     const primary: SensorSample = { t: sample.t }

@@ -31,6 +31,7 @@ import {
 import {
   RULES_V2,
   ORGANIC_RULES,
+  CLASSIC_INORGANIC_RULES,
   getRule,
   rulesByMedium,
   LEGACY_RULE_INDEX_TO_KEY,
@@ -265,7 +266,8 @@ describe('core-chem reaction rules', () => {
       expect(r.baseRate).toBeGreaterThan(0)
       expect(r.activationFactor).toBeGreaterThan(0)
     }
-    expect(RULES_V2.length).toBe(699 + ORGANIC_RULES.length)
+    expect(RULES_V2.length).toBe(699 + ORGANIC_RULES.length + CLASSIC_INORGANIC_RULES.length)
+    expect(CLASSIC_INORGANIC_RULES.length).toBeGreaterThanOrEqual(5)
     expect(rulesByMedium('aq').length).toBeGreaterThan(0)
   })
 
@@ -477,10 +479,11 @@ describe('core-chem kinetics solver', () => {
     const conc = effectiveRate(rule, ctx(250))
     expect(conc).toBeGreaterThan(dilute * 10)
     const dec = RULES_V2.find((r) => (r.lhs.CaCO3 ?? 0) > 0 && (r.rhs.CO2 ?? 0) > 0 && (r.rhs.CaO ?? 0) > 0)!
-    const d500 = effectiveRate(dec, { temperatureC: 500, concentrationsM: {} })
+    expect(effectiveRate(dec, { temperatureC: 500, concentrationsM: {} })).toBe(0)
+    const d850 = effectiveRate(dec, { temperatureC: 850, concentrationsM: {} })
     const d1000 = effectiveRate(dec, { temperatureC: 1000, concentrationsM: {} })
-    expect(d1000).toBeGreaterThan(d500)
-    expect(d500).toBeGreaterThan(0)
+    expect(d1000).toBeGreaterThan(d850)
+    expect(d850).toBeGreaterThan(0)
   })
 
   it('Fe + CuSO4 动力学镀层、放热与连续步进', () => {

@@ -183,16 +183,16 @@ export function qualityProfile(input: QualityInput): QualityProfile {
   const frameMs = input.frameMs ?? 16.7
   const dprCap = input.dpr ?? 2
   let tier: QualityTier = 'high'
-  if ((input.software ?? false) || frameMs > 30 || area > 2_200_000) tier = 'low'
-  else if (mobile || frameMs > 21 || area > 1_100_000 || (input.vesselCount ?? 0) > 24) tier = 'medium'
-  const tierDpr = tier === 'low' ? 1 : tier === 'medium' ? 1.35 : 1.65
-  const areaCap = Math.sqrt(2_200_000 / area)
+  if ((input.software ?? false) || frameMs > 36) tier = 'low'
+  else if (mobile || frameMs > 24 || (input.vesselCount ?? 0) > 24) tier = 'medium'
+  const tierDpr = tier === 'low' ? 1 : tier === 'medium' ? 1.35 : 1.75
+  const areaCap = Math.sqrt(3_800_000 / area)
   const dpr = Math.max(0.75, Math.min(dprCap, tierDpr, areaCap))
   return {
     tier,
     dpr,
-    transmissionScale: tier === 'low' ? 0.32 : tier === 'medium' ? 0.48 : 0.64,
-    particleScale: tier === 'low' ? 0.4 : tier === 'medium' ? 0.65 : 1,
+    transmissionScale: tier === 'low' ? 0.35 : tier === 'medium' ? 0.55 : 0.72,
+    particleScale: tier === 'low' ? 0.45 : tier === 'medium' ? 0.7 : 1,
     maxParticles: tier === 'low' ? 1500 : tier === 'medium' ? 2800 : 4000,
     shadows: tier !== 'low',
   }
@@ -308,6 +308,7 @@ export interface SceneManagerHandle {
   render(scene?: T.Scene, time?: number): void
   requestRender(): void
   onContextChange(listener: (state: ContextState, event?: ContextEvent) => void): () => void
+  onOrbitChange(listener: (orbit: OrbitState, mode: 'perspective' | 'orthographic') => void): () => void
   stats(): SceneManagerStats
   dispose(): void
 }
@@ -383,6 +384,11 @@ export function createSceneManager(canvas: HTMLCanvasElement, options: SceneMana
   const contextListeners = new Set<(state: ContextState, event?: ContextEvent) => void>()
   const emitContext = (event?: ContextEvent) => {
     for (const listener of contextListeners) listener(contextState, event)
+  }
+  const orbitListeners = new Set<(orbit: OrbitState, mode: 'perspective' | 'orthographic') => void>()
+  const emitOrbit = () => {
+    const snap = { ...orbit }
+    for (const listener of orbitListeners) listener(snap, cameraMode)
   }
   const target = new T.Vector3(0, 0, 0)
   let lastW = 0,
@@ -503,11 +509,13 @@ export function createSceneManager(canvas: HTMLCanvasElement, options: SceneMana
     setCameraMode(mode) {
       cameraMode = mode
       applyCamera()
+      emitOrbit()
       requestRender()
     },
     toggleCameraMode() {
       cameraMode = cameraMode === 'perspective' ? 'orthographic' : 'perspective'
       applyCamera()
+      emitOrbit()
       requestRender()
       return cameraMode
     },
@@ -515,23 +523,27 @@ export function createSceneManager(canvas: HTMLCanvasElement, options: SceneMana
     orbitBy(dxPixels, dyPixels) {
       orbit = applyOrbitDelta(orbit, dxPixels, dyPixels)
       applyCamera()
+      emitOrbit()
       requestRender()
       return { ...orbit }
     },
     setOrbit(yaw, pitch, zoom = orbit.zoom) {
       orbit = clampOrbit({ yaw, pitch, zoom })
       applyCamera()
+      emitOrbit()
       requestRender()
       return { ...orbit }
     },
     resetView() {
       orbit = resetOrbit()
       applyCamera()
+      emitOrbit()
       requestRender()
     },
     setZoom(zoom) {
       orbit = clampOrbit({ ...orbit, zoom })
       applyCamera()
+      emitOrbit()
       requestRender()
     },
     setViewport(width, height) {
@@ -556,6 +568,10 @@ export function createSceneManager(canvas: HTMLCanvasElement, options: SceneMana
     onContextChange(listener) {
       contextListeners.add(listener)
       return () => contextListeners.delete(listener)
+    },
+    onOrbitChange(listener) {
+      orbitListeners.add(listener)
+      return () => orbitListeners.delete(listener)
     },
     stats(): SceneManagerStats {
       return {

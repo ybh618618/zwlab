@@ -136,7 +136,7 @@ describe('v2 architecture: core-sim WorldState is the only runtime source of tru
     expect(persistence).toContain('readWorkbench')
   })
 
-  it('v2 bench renders core-sim state through the upgraded renderer and the 416-species catalogue', () => {
+  it('v2 bench renders core-sim state through the upgraded renderer and the full species catalogue', () => {
     const bench = readFileSync(join(root, 'src/app-v2/bench/Bench.tsx'), 'utf8')
     expect(bench).toContain("from '../../renderer-3d/Bench3D'")
     expect(bench).toContain('data-v2-id')
@@ -144,12 +144,26 @@ describe('v2 architecture: core-sim WorldState is the only runtime source of tru
     const supply = readFileSync(join(root, 'src/app-v2/panels/SupplyPanel.tsx'), 'utf8')
     expect(supply).toContain('APPARATUS_SPECS')
     expect(supply).toContain('ORGANIC_SPECIES')
+    expect(supply).toContain("from '../../renderer-3d/thumbnails'")
     const all = files.map((f) => readFileSync(f, 'utf8')).join('\n')
     expect(all).toContain('searchSpecies')
     expect(all).toContain('createWorld')
-    expect(all).toContain('evaluateTask')
     expect(all).toContain('validatePack')
     expect(all).toContain('computePH')
+    expect(all).toContain('MicroView')
+    expect(all).toContain('CrystalViewer')
+    expect(all).not.toContain('evaluateTask')
+  })
+
+  it('preset course tasks modules are removed cleanly', () => {
+    for (const rel of [
+      'src/app-v2/ecosystem/dialogs/TasksDialog.tsx',
+      'src/app-v2/ecosystem/tasks.ts',
+      'src/app-v2/state/examples.ts',
+      'src/core-sim/tasks/index.ts',
+    ]) {
+      expect(existsSync(join(root, rel)), rel).toBe(false)
+    }
   })
 
   it('plugin packs register into the live core-sim species/rule registries', () => {

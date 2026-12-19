@@ -6,7 +6,7 @@ export type Bed = Position & { id: string; kind: LoopKind; energy: number }
 const headroom = 0.79
 const floor = 0.00015
 const maxScenes = 8
-export const maxBeds = 4
+export const maxBeds = 5
 const busLevel = { object: 0.75, liquid: 0.87, reaction: 0.8, feedback: 0.64 }
 class Route {
   readonly input: GainNode
@@ -21,7 +21,7 @@ class Route {
   }
   place(position: Partial<Position>, time: number, scale: number, immediate = false) {
     const gain = scale * (1 - 0.49 * clamp(position.distance ?? 0))
-    const pan = clamp(position.pan ?? 0, -0.74, 0.74)
+    const pan = clamp(position.pan ?? 0, -0.85, 0.85)
     if (immediate) {
       this.input.gain.value = gain
       if (this.panner) this.panner.pan.value = pan
@@ -125,9 +125,9 @@ export class LabMixer {
     const { ctx } = this
     const now = ctx.currentTime
     const { kind } = cue
-    const priority = ['flash', 'pressure', 'finish'].includes(kind)
+    const priority = ['flash', 'pressure', 'glass-shatter', 'h2-pop', 'finish'].includes(kind)
       ? 3
-      : ['phenomenon-preview', 'audition'].includes(cue.group ?? '')
+      : kind === 'compliance-warn' || ['phenomenon-preview', 'audition'].includes(cue.group ?? '')
         ? 2
         : 1
     if (cue.group) this.cancel(cue.group)

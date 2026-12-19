@@ -171,8 +171,8 @@ export function validateConnection(state: GraphState, edge: ApparatusEdge): Conn
           return { ok: false, reason: '温度计应插入反应容器或蒸馏烧瓶' }
         return { ok: true }
       }
-      if (fromVessel.key === 'funnel' || toVessel.key === 'funnel') {
-        const other = fromVessel.key === 'funnel' ? toVessel : fromVessel
+      if (fromVessel.key === 'funnel' || toVessel.key === 'funnel' || fromVessel.key === 'buchner' || toVessel.key === 'buchner') {
+        const other = (fromVessel.key === 'funnel' || fromVessel.key === 'buchner') ? toVessel : fromVessel
         if (!['beaker', 'flask', 'suction', 'evap', 'stand', 'ring', 'tripod', 'mesh', 'clip'].includes(other.key))
           return { ok: false, reason: '漏斗应架在烧杯/锥形瓶/吸滤瓶等接收容器或支撑装置上' }
         return { ok: true }
@@ -198,17 +198,18 @@ export function validateConnection(state: GraphState, edge: ApparatusEdge): Conn
         return { ok: true }
       }
       const drainPorts: PortKind[] = ['sidearm', 'opening', 'stopper-hole', 'probe-slot']
-      if (!drainPorts.includes(from.kind) && !(fromVessel.key === 'funnel' && edge.from.portId === 'stem')) {
+      if (!drainPorts.includes(from.kind) && !((fromVessel.key === 'funnel' || fromVessel.key === 'buchner') && edge.from.portId === 'stem')) {
         return { ok: false, reason: '该端口不能用于液体引流' }
       }
       return { ok: true }
     }
     case 'wire': {
-      const electro = fromVessel.key === 'electro' || toVessel.key === 'electro'
-      if (!electro) return { ok: false, reason: '导线必须连接到电解装置' }
+      const electrical = new Set(['electro', 'ammeter', 'voltmeter', 'saltBridge'])
+      const hasElectric = electrical.has(fromVessel.key) || electrical.has(toVessel.key)
+      if (!hasElectric) return { ok: false, reason: '导线必须连接到电解装置、电流表、电压表或盐桥' }
       if (fromVessel.key === 'electro' && toVessel.key === 'electro') return { ok: false, reason: '不能将电解装置的导线直接短接' }
-      const otherPort = fromVessel.key === 'electro' ? to : from
-      if (otherPort.kind !== 'probe-slot' && otherPort.kind !== 'opening' && otherPort.kind !== 'stopper-hole') return { ok: false, reason: '导线应接入容器内的电极' }
+      const okPort = (port: ApparatusPort) => port.kind === 'probe-slot' || port.kind === 'opening' || port.kind === 'stopper-hole'
+      if (!okPort(from) || !okPort(to)) return { ok: false, reason: '导线应接入容器内的电极或仪表接线柱' }
       return { ok: true }
     }
     default:

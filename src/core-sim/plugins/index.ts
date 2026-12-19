@@ -2,8 +2,7 @@ import { z } from 'zod'
 import { apparatusPackSchema } from '../schema/state'
 import type { ReactionRuleV2, SpeciesSpec } from '../types'
 import { parseFormulaUnits } from '../catalog/elements'
-import { chemicals as legacyChemicals } from '../catalog/legacyChemistry'
-import { registerInstalledSpecies, unregisterInstalledSpecies } from '../catalog/species'
+import { SPECIES, registerInstalledSpecies, unregisterInstalledSpecies } from '../catalog/species'
 import { registerInstalledRules, unregisterInstalledRules } from '../catalog/rules'
 
 export type PluginPack = z.infer<typeof apparatusPackSchema>
@@ -12,9 +11,10 @@ export interface RuleBalanceResult { ok: boolean; errors: string[] }
 
 type SpeciesDb = Record<string, Partial<SpeciesSpec>>
 
-const legacyDb: SpeciesDb = Object.fromEntries(
-  Object.entries(legacyChemicals as Record<string, { formula?: string; name?: string }>).map(([id, entry]) => [id, { id, formula: entry.formula ?? id, name: entry.name ?? id, charge: 0 }]),
+const builtinDb: SpeciesDb = Object.fromEntries(
+  Object.entries(SPECIES).map(([id, entry]) => [id, { ...entry, charge: entry.charge ?? 0 }]),
 )
+const legacyDb: SpeciesDb = builtinDb
 
 const installed: { species: SpeciesDb; rules: ReactionRuleV2[]; packs: PluginPack[] } = { species: {}, rules: [], packs: [] }
 

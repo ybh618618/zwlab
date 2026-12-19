@@ -52,6 +52,7 @@ export const KSP_TABLE: Record<string, KspEntry> = {
   MgC2O4: k('MgC2O4', 8.6e-5, { 'Mg2+': 1, 'C2O4^2-': 1 }, 20),
   MgNH4PO4: k('MgNH4PO4', 2.5e-13, { 'Mg2+': 1, 'NH4+': 1, 'PO4^3-': 1 }, 20),
   AlPO4: k('AlPO4', 9.8e-21, { 'Al3+': 1, 'PO4^3-': 1 }, 20),
+  'Al(OH)3': k('Al(OH)3', 3.0e-34, { 'Al3+': 1, 'OH-': 3 }, 20),
   'Zn(OH)2': k('Zn(OH)2', 3.0e-17, { 'Zn2+': 1, 'OH-': 2 }, 20),
   ZnS: k('ZnS', 2.0e-25, { 'Zn2+': 1, 'S2-': 1 }, 40),
   ZnCO3: k('ZnCO3', 1.4e-11, { 'Zn2+': 1, 'CO3^2-': 1 }, 20),

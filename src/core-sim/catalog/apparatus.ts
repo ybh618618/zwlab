@@ -87,10 +87,10 @@ const condenserPorts = [
 const supportPorts = [p('rod', 'clamp-socket', 0, 0.9, 0, 0, 1, 0), p('base', 'base-support', 0, -0.9, 0, 0, -1, 0)]
 
 const META: Record<string, Meta> = {
-  beaker: { category: 'container', tareMassG: 95, ports: probeMouth, material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, needsMesh: true, heatable: true },
+  beaker: { category: 'container', tareMassG: 95, ports: probeMouth, material: 'glass', glass: true, vessel: true, sealable: false, clampable: true, needsMesh: true, heatable: true },
   tube: { category: 'container', tareMassG: 12, ports: probeMouth, material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, needsMesh: false, heatable: true },
   flask: { category: 'container', tareMassG: 110, ports: probeMouth, material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, needsMesh: true, heatable: true },
-  cylinder: { category: 'measuring', tareMassG: 45, ports: probeMouth, material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, needsMesh: true },
+  cylinder: { category: 'measuring', tareMassG: 45, ports: probeMouth, material: 'glass', glass: true, vessel: true, sealable: false, clampable: true, needsMesh: false, heatable: false },
   lamp: { category: 'heating', tareMassG: 180, ports: [p('top', 'base-support')], material: 'glass', heatSource: { powerW: 300, maxC: 800, adjustable: false, openFlame: true } },
   dropper: { category: 'transfer', tareMassG: 10, ports: [p('mouth', 'opening'), p('tip', 'opening', 0, -0.5, 0, 0, -1, 0)], material: 'glass', glass: true, vessel: true, sealable: true, clampable: true },
   round: { category: 'container', tareMassG: 120, ports: probeMouth, material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, heatable: true },
@@ -98,10 +98,10 @@ const META: Record<string, Meta> = {
   rod: { category: 'auxiliary', tareMassG: 12, ports: [], material: 'glass', glass: true, clampable: true },
   jar: { category: 'gas', tareMassG: 140, ports: sealedMouth, material: 'glass', glass: true, vessel: true, sealable: true, clampable: true },
   funnel: { category: 'separation', tareMassG: 45, ports: [p('mouth', 'opening'), p('stem', 'opening', 0, -0.5, 0, 0, -1, 0)], material: 'glass', glass: true, clampable: true },
-  evap: { category: 'container', tareMassG: 60, ports: openMouth, material: 'ceramic', vessel: true, sealable: true, clampable: true, heatable: true },
+  evap: { category: 'container', tareMassG: 60, ports: openMouth, material: 'ceramic', vessel: true, sealable: false, clampable: true, heatable: true },
   stand: { category: 'support', tareMassG: 1500, ports: supportPorts, material: 'metal', supports: true },
   wire: { category: 'connection', tareMassG: 4, ports: [p('end0', 'opening'), p('end1', 'opening')], material: 'glass', glass: true },
-  water: { category: 'container', tareMassG: 500, ports: openMouth, material: 'glass', glass: true, vessel: true, sealable: true },
+  water: { category: 'container', tareMassG: 500, ports: openMouth, material: 'glass', glass: true, vessel: true, sealable: false },
   balance: { category: 'measuring', tareMassG: 800, ports: [], material: 'electronic' },
   thermo: { category: 'measuring', tareMassG: 8, ports: [p('tip', 'probe-slot', 0, -0.5, 0, 0, -1, 0)], material: 'glass', glass: true, clampable: true },
   ph: { category: 'testing', tareMassG: 1, ports: [], material: 'plastic' },
@@ -121,7 +121,7 @@ const META: Record<string, Meta> = {
   condenser: { category: 'separation', tareMassG: 80, ports: condenserPorts, material: 'glass', glass: true, clampable: true, role: 'condenser' },
   paper: { category: 'separation', tareMassG: 1, ports: [p('center', 'clamp-socket')], material: 'paper' as unknown as ApparatusMaterial, role: 'filter-paper' },
   glass: { category: 'connection', tareMassG: 30, ports: [p('mouth', 'opening')], material: 'glass', glass: true, sealable: true, role: 'glass-plate' },
-  crucible: { category: 'container', tareMassG: 20, ports: openMouth, material: 'ceramic', vessel: true, sealable: true, clampable: true, heatable: true, role: 'crucible' },
+  crucible: { category: 'container', tareMassG: 20, ports: openMouth, material: 'ceramic', vessel: true, sealable: false, clampable: true, heatable: true, role: 'crucible' },
   tripod: { category: 'support', tareMassG: 250, ports: [p('top', 'base-support')], material: 'metal', supports: true },
   mesh: { category: 'support', tareMassG: 25, ports: [p('top', 'base-support')], material: 'metal', supports: true, role: 'wire-gauze' },
   burner: { category: 'heating', tareMassG: 220, ports: [p('top', 'base-support')], material: 'metal', heatSource: { powerW: 900, maxC: 900, adjustable: false, openFlame: true } },
@@ -136,18 +136,18 @@ const META: Record<string, Meta> = {
   flame: { category: 'testing', tareMassG: 5, ports: [], material: 'metal', role: 'flame' },
   brush: { category: 'auxiliary', tareMassG: 8, ports: [], material: 'plastic', role: 'clean' },
   clock: { category: 'measuring', tareMassG: 80, ports: [], material: 'electronic', role: 'timer' },
-  combust: { category: 'container', tareMassG: 12, ports: [p('mouth', 'opening')], material: 'metal', vessel: true, sealable: true, heatable: true },
+  combust: { category: 'container', tareMassG: 12, ports: [p('mouth', 'opening')], material: 'metal', vessel: true, sealable: false, heatable: true },
   dripBottle: { category: 'transfer', tareMassG: 100, ports: [p('mouth', 'opening'), p('dropper', 'opening')], material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, role: 'dropper-bottle' },
   gasWash: { category: 'gas', tareMassG: 140, ports: [p('mouth', 'stopper-hole'), p('gas-in-long', 'gas-in-long', -0.2, 0.5, 0, 0, 1, 0), p('gas-out-short', 'gas-out-short', 0.2, 0.5, 0, 0, 1, 0)], material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, role: 'gas-wash' },
   suction: { category: 'separation', tareMassG: 150, ports: [p('mouth', 'opening'), p('sidearm', 'sidearm', 0.4, 0.2, 0, 1, 0, 0)], material: 'glass', glass: true, vessel: true, sealable: true, clampable: true },
   twoNeck: { category: 'container', tareMassG: 140, ports: [p('neck-a', 'stopper-hole', -0.2, 0.5, 0), p('neck-b', 'stopper-hole', 0.2, 0.5, 0)], material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, heatable: true },
   sideTube: { category: 'gas', tareMassG: 25, ports: sideTubePorts, material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, heatable: true },
   beam: { category: 'measuring', tareMassG: 1200, ports: [], material: 'metal', role: 'weigh' },
-  mortar: { category: 'auxiliary', tareMassG: 350, ports: [p('bowl', 'opening')], material: 'ceramic', vessel: true, sealable: true, role: 'grind' },
+  mortar: { category: 'auxiliary', tareMassG: 350, ports: [p('bowl', 'opening')], material: 'ceramic', vessel: true, sealable: false, role: 'grind' },
   tweezers: { category: 'transfer', tareMassG: 10, ports: [], material: 'metal', role: 'spoon' },
   meter: { category: 'testing', tareMassG: 150, ports: [p('probe', 'probe-slot')], material: 'electronic', role: 'ph' },
   ring: { category: 'support', tareMassG: 80, ports: supportPorts, material: 'metal', supports: true },
-  bath: { category: 'heating', tareMassG: 400, ports: openMouth, material: 'metal', vessel: true, sealable: true, clampable: true, supports: true, heatSource: { powerW: 300, minPowerW: 60, maxC: 100, adjustable: true, openFlame: false } },
+  bath: { category: 'heating', tareMassG: 400, ports: openMouth, material: 'metal', vessel: true, sealable: false, clampable: true, supports: true, heatSource: { powerW: 300, minPowerW: 60, maxC: 100, adjustable: true, openFlame: false } },
   matchstick: { category: 'auxiliary', tareMassG: 2, ports: [], material: 'wood', role: 'igniter' },
   match: { category: 'testing', tareMassG: 1, ports: [], material: 'wood', role: 'match' },
   capTube: { category: 'connection', tareMassG: 10, ports: [p('hole-long', 'stopper-hole'), p('hole-short', 'stopper-hole')], material: 'rubber', role: 'two-hole-stopper' },
@@ -156,10 +156,18 @@ const META: Record<string, Meta> = {
   gasBag: { category: 'gas', tareMassG: 40, ports: [p('inlet', 'gas-in-long', -0.3, 0.4, 0, -1, 0, 0), p('outlet', 'gas-out-short', 0.3, 0.4, 0, 1, 0, 0), p('probe', 'probe-slot')], material: 'rubber', vessel: true, sealable: true, role: 'gas-bag' },
   smell: { category: 'testing', tareMassG: 0, ports: [], material: 'plastic', role: 'smell' },
   breath: { category: 'testing', tareMassG: 0, ports: [], material: 'plastic', role: 'breath' },
+  buretClamp: { category: 'support', tareMassG: 70, ports: [p('grip', 'clamp-socket'), p('arm', 'clamp-socket')], material: 'metal', role: 'clamp' },
+  kipp: { category: 'gas', tareMassG: 900, ports: [p('mouth', 'opening'), p('sidearm', 'sidearm', 0.4, 0.15, 0, 1, 0, 0), p('probe', 'probe-slot', 0, 0.3, 0.55, 0, 0, 1)], material: 'glass', glass: true, vessel: true, sealable: true, clampable: false, role: 'gas' },
+  ammeter: { category: 'measuring', tareMassG: 220, ports: [p('pos', 'probe-slot', 0.25, 0, 0, 1, 0, 0), p('neg', 'probe-slot', -0.25, 0, 0, -1, 0, 0)], material: 'electronic', role: 'ammeter' },
+  voltmeter: { category: 'measuring', tareMassG: 220, ports: [p('pos', 'probe-slot', 0.25, 0, 0, 1, 0, 0), p('neg', 'probe-slot', -0.25, 0, 0, -1, 0, 0)], material: 'electronic', role: 'voltmeter' },
+  saltBridge: { category: 'connection', tareMassG: 35, ports: [p('end0', 'probe-slot', -0.45, -0.35, 0, 0, -1, 0), p('end1', 'probe-slot', 0.45, -0.35, 0, 0, -1, 0)], material: 'glass', glass: true, role: 'saltBridge' },
+  buchner: { category: 'separation', tareMassG: 140, ports: [p('mouth', 'opening'), p('stem', 'opening', 0, -0.5, 0, 0, -1, 0)], material: 'ceramic', clampable: true, role: 'filter' },
+  uTube: { category: 'gas', tareMassG: 65, ports: [p('gas-in-long', 'gas-in-long', -0.35, 0.45, 0, 0, 1, 0), p('gas-out-short', 'gas-out-short', 0.35, 0.45, 0, 0, 1, 0)], material: 'glass', glass: true, vessel: true, sealable: true, clampable: true, role: 'gas-dry' },
+  cobaltGlass: { category: 'testing', tareMassG: 25, ports: [], material: 'glass', glass: true, role: 'flame' },
 }
 
-// New accessory referenced by the v2 mounting model: a stand clamp that holds burets.
-const BURET_CLAMP: Meta = { category: 'support', tareMassG: 70, ports: [p('arm', 'clamp-socket')], material: 'metal', role: 'clamp' }
+// Fallback accessory metadata kept for completeness.
+const BURET_CLAMP: Meta = { category: 'support', tareMassG: 70, ports: [p('grip', 'clamp-socket'), p('arm', 'clamp-socket')], material: 'metal', role: 'clamp' }
 
 function buildSpec(key: string, device: Device, meta: Meta): ApparatusSpec {
   const role = meta.role ?? device.role

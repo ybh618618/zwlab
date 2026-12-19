@@ -14,6 +14,7 @@ import {
   rgbToHsl,
 } from '../src/renderer-3d/optical'
 import {
+  GRADUATION_SPECS,
   VOLUME_TABLE_SEGMENTS,
   blendEmulsion,
   buildVolumeMarkGeometry,
@@ -27,7 +28,7 @@ import {
   volumeMarks,
   volumeTableFor,
 } from '../src/renderer-3d/vesselMesh'
-import { innerRadius, vesselProfile } from '../src/renderer-3d/vessels'
+import { innerRadius, outerRadius, vesselProfile } from '../src/renderer-3d/vessels'
 import {
   SOLID_MORPHOLOGY_CAPS,
   approach,
@@ -78,7 +79,15 @@ import {
   sharingStateAt,
   sharingSteps,
 } from '../src/renderer-3d/crystalViewer'
-import { createMicroSimulation, ION_SPECS } from '../src/renderer-3d/microView'
+import { createMicroSimulation, ionsFromVessel, ION_SPECS } from '../src/renderer-3d/microView'
+import {
+  createFresnelGlassMaterial,
+  createPreviewGlassMaterial,
+  createUnits,
+  stopcockAngle,
+  updateFresnelTheme,
+} from '../src/renderer-3d/units'
+import { partitionPipePoses, resolveBenchTheme } from '../src/renderer-3d/benchScene'
 import {
   AdaptiveQuality,
   MaterialCache,
@@ -96,9 +105,12 @@ import {
   sharedRendererSource,
 } from '../src/renderer-3d/sharedRenderer'
 import {
+  MIN_VISIBLE_THUMBNAIL_PIXELS,
+  THUMBNAIL_ALPHA_THRESHOLD,
   THUMBNAIL_SIZE,
   cachedThumbnail,
   clearThumbnailCache,
+  hasVisibleThumbnailPixels,
   requestThumbnail,
   thumbnailStats,
 } from '../src/renderer-3d/thumbnails'
@@ -824,5 +836,336 @@ describe('scene manager logic, quality and resources', () => {
     const stats = thumbnailStats()
     expect(stats.cacheLimit).toBeLessThanOrEqual(64)
     expect(stats.queueSize).toBe(0)
+  })
+})
+
+describe('upgraded renderer-3d realism checks', () => {
+  it('buret and rubberBuret graduations run top-down (0 at top, capMl strictly above stopcock)', () => {
+    for (const key of ['buret', 'rubberBuret']) {
+      const marks = volumeMarks(key, 50)
+      expect(marks.length).toBeGreaterThanOrEqual(50)
+      const zero = marks.find((m) => m.volumeMl === 0)!
+      const full = marks.find((m) => m.volumeMl === 50)!
+      expect(zero, key).toBeDefined()
+      expect(full, key).toBeDefined()
+      // 0 mL must be higher than 50 mL.
+      expect(zero.y, key).toBeGreaterThan(full.y)
+      // 50 mL must sit strictly above the stopcock (stopcockY = 329 - 277 = 52).
+      expect(full.y, key).toBeGreaterThan(52)
+    }
+    expect(GRADUATION_SPECS.flask).toBeDefined()
+    expect(GRADUATION_SPECS.sep).toBeDefined()
+    expect(volumeMarks('flask', 250).length).toBeGreaterThan(0)
+    expect(volumeMarks('sep', 100).length).toBeGreaterThan(0)
+  })
+
+  it('graduation marks sit on the OUTER wall and swap ink contrast for dark theme', () => {
+    const profile = vesselProfile('beaker')!
+    const marks = volumeMarks('beaker', 250)
+    const lightGeo = buildVolumeMarkGeometry(profile, marks, { darkTheme: false })
+    const darkGeo = buildVolumeMarkGeometry(profile, marks, { darkTheme: true })
+    const pos = lightGeo.getAttribute('position')
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i),
+        y = pos.getY(i),
+        z = pos.getZ(i)
+      const r = Math.hypot(x, z)
+      expect(r).toBeGreaterThan(outerRadius(profile, y))
+    }
+    const lightCol = lightGeo.getAttribute('color')
+    const darkCol = darkGeo.getAttribute('color')
+    expect(darkCol.getX(0)).toBeGreaterThan(lightCol.getX(0))
+    lightGeo.dispose()
+    darkGeo.dispose()
+  })
+
+  it('fastGlass uses a transparent Fresnel ShaderMaterial instead of murky opaque plastic', () => {
+    const mat = createFresnelGlassMaterial(false, false)
+    expect(mat.isShaderMaterial).toBe(true)
+    expect(mat.transparent).toBe(true)
+    expect(mat.depthWrite).toBe(false)
+    expect(mat.uniforms.uCenterAlpha.value).toBeLessThan(0.12)
+    expect(mat.uniforms.uEdgeAlpha.value).toBeGreaterThan(0.4)
+    const lightEdge = mat.uniforms.uEdgeColor.value.clone()
+    updateFresnelTheme(mat, false, true)
+    expect(mat.uniforms.uEdgeColor.value.getHex()).not.toBe(lightEdge.getHex())
+    mat.dispose()
+  })
+
+  it('high-res 1920x1200/2K displays stay on high tier (no low-tier trap)', () => {
+    const fullHdPlus = qualityProfile({ width: 1920, height: 1200, vesselCount: 4 })
+    expect(fullHdPlus.tier).toBe('high')
+    const qhd = qualityProfile({ width: 2560, height: 1440, vesselCount: 6 })
+    expect(qhd.tier).toBe('high')
+    const sw = qualityProfile({ width: 1920, height: 1200, software: true })
+    expect(sw.tier).toBe('low')
+  })
+
+  it('resolveBenchTheme makes dark/darkroom modes genuinely dark', () => {
+    const lum = (hex: number) => {
+      const c = new T.Color(hex)
+      return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+    }
+    const day = resolveBenchTheme('默认')
+    const dark = resolveBenchTheme('深色')
+    const darkroom = resolveBenchTheme('暗房')
+    expect(day.dark).toBe(false)
+    expect(dark.dark).toBe(true)
+    expect(darkroom.dark).toBe(true)
+    expect(lum(dark.bgHex)).toBeLessThan(0.12)
+    expect(lum(darkroom.bgHex)).toBeLessThan(0.05)
+    expect(lum(day.bgHex)).toBeGreaterThan(0.7)
+  })
+
+  it('partitionPipePoses renders liquid-drop as droplets with NO thick solid pipe', () => {
+    const { tubes, droplets } = partitionPipePoses([
+      { id: 'drop1', curve: [10, 20, 10, 40, 10, 60, 10, 80], kind: 'liquid-drop', active: true },
+      { id: 'dropClosed', curve: [10, 20, 10, 40, 10, 60, 10, 80], kind: 'liquid-drop', active: false },
+      { id: 'gas1', curve: [0, 0, 20, 0, 40, 20, 60, 20], kind: 'gas-tube' },
+      { id: 'cool1', curve: [0, 0, 20, 0, 40, 20, 60, 20], kind: 'coolant-in' },
+    ])
+    expect(tubes.map((t) => t.id)).toEqual(['gas1', 'cool1'])
+    expect(droplets).toHaveLength(1)
+    expect(droplets[0].kind).toBe('droplet')
+    expect(droplets[0].origin).toEqual([10, -20, 12])
+    expect(droplets[0].target).toEqual([10, -80, 12])
+  })
+
+  it('particleSystem mounts shockwave ring meshes into shockwaveGroup and cleans them up', () => {
+    const tracker = new ResourceTracker()
+    const ps = createParticleSystem({ tracker })
+    ps.update(
+      [{ id: 'boom', vesselId: 1, kind: 'shockwave', count: 16, origin: [10, 20, 5] }],
+      { dt: 0.016, time: 0.1, now: 100 },
+    )
+    expect(ps.shockwaveGroup.children).toHaveLength(1)
+    // After duration elapses, shockwave is removed and material released.
+    ps.update([], { dt: 0.016, time: 1.0, now: 900 })
+    expect(ps.shockwaveGroup.children).toHaveLength(0)
+    ps.dispose()
+    expect(tracker.counts().total).toBe(0)
+  })
+
+  it('gasRenderer clips colored gas strictly above liquidPlaneWorldY', () => {
+    const tracker = new ResourceTracker()
+    const gas = createGasRenderer({ tracker })
+    gas.sync([{ id: 1, key: 'beaker', gasMmol: { Cl2: 2 }, liquidPlaneWorldY: 42 }], 0.5)
+    let shaderMat: T.ShaderMaterial | undefined
+    gas.group.traverse((obj) => {
+      const m = (obj as T.Mesh).material as T.ShaderMaterial | undefined
+      if (m?.isShaderMaterial && m.uniforms?.uLiquidY) shaderMat = m
+    })
+    expect(shaderMat).toBeDefined()
+    expect(shaderMat!.fragmentShader).toContain('if (vWorldPos.y < uLiquidY) discard')
+    expect(shaderMat!.uniforms.uLiquidY.value).toBe(42)
+    gas.dispose()
+  })
+
+  it('units renders inner-wall silver mirror, hides burner cap, and rotates stopcocks', () => {
+    expect(stopcockAngle('closed')).toBe(0)
+    expect(stopcockAngle('half-drop')).toBeCloseTo(Math.PI / 4)
+    expect(stopcockAngle('open')).toBeCloseTo(Math.PI / 2)
+    const scene = new T.Scene()
+    const assets = createUnits(scene)
+    const tube = {
+      id: 1,
+      key: 'tube',
+      cap: 20,
+      vol: 10,
+      temp: 25,
+      sealed: false,
+      on: false,
+      folded: false,
+      gasMmol: {},
+    }
+    const unit = assets.addUnit(tube)
+    unit.show(
+      {
+        vessel: tube,
+        left: 0,
+        top: 0,
+        scale: 1,
+        angle: 0,
+        silverMirror: 0.9,
+        solids: [{ speciesId: 'Ag', mmol: 0.5, coatingOn: 'wall', morphology: 'coating' }],
+      },
+      false,
+      0,
+    )
+    let hasMirror = false
+    unit.root.traverse((obj) => {
+      const mesh = obj as T.Mesh
+      const mat = mesh.material as T.MeshStandardMaterial | undefined
+      if (mesh.visible && mat?.isMeshStandardMaterial && mat.metalness >= 0.9 && mat.side === T.BackSide) {
+        hasMirror = true
+      }
+    })
+    expect(hasMirror).toBe(true)
+    unit.dispose()
+    assets.dispose()
+  })
+
+  it('solidRenderer honors settlingProgress and uses distinct morphology materials', () => {
+    const suspended = planSolidInstances(
+      [{ speciesId: 'AgCl', mmol: 1, morphology: 'floc', settlingProgress: 0 }],
+      { radius: 20, liquidHeight: 80 },
+    )
+    const settled = planSolidInstances(
+      [{ speciesId: 'AgCl', mmol: 1, morphology: 'floc', settlingProgress: 1 }],
+      { radius: 20, liquidHeight: 80 },
+    )
+    const avgY = (plan: ReturnType<typeof planSolidInstances>) =>
+      plan.instances.reduce((s, i) => s + i.position[1], 0) / plan.instances.length
+    expect(avgY(suspended)).toBeGreaterThan(avgY(settled) + 15)
+
+    const tracker = new ResourceTracker()
+    const sr = createSolidRenderer({ tracker, radius: 30 })
+    sr.update(
+      [
+        { speciesId: 'AgCl', mmol: 0.5, morphology: 'floc' },
+        { speciesId: 'Fe', mmol: 0.5, morphology: 'strip' },
+        { speciesId: 'CuO', mmol: 0.5, morphology: 'powder' },
+      ],
+      0.1,
+    )
+    const mats = sr.group.children
+      .filter((c): c is T.InstancedMesh => (c as T.InstancedMesh).isInstancedMesh)
+      .map((m) => m.material as T.MeshStandardMaterial)
+    expect(mats.length).toBe(3)
+    expect(new Set(mats).size).toBe(3)
+    sr.dispose()
+    expect(tracker.counts().total).toBe(0)
+  })
+
+  it('microView maps dynamic vessel species/gases/solids/pH and precipitates BaSO4', () => {
+    const mapped = ionsFromVessel({
+      species: { CuSO4: 2, HCl: 1, KMnO4: 0.5 },
+      gasMmol: { CO2: 1.5, Cl2: 0.4 },
+      solids: [{ speciesId: 'AgCl', mmol: 0.3 }],
+      ph: 2.1,
+      temperatureC: 60,
+    })
+    const kinds = mapped.ions.map((i) => i.kind)
+    expect(kinds).toContain('Cu2+')
+    expect(kinds).toContain('SO4^2-')
+    expect(kinds).toContain('H+')
+    expect(kinds).toContain('Cl-')
+    expect(kinds).toContain('MnO4-')
+    expect(mapped.gases.map((g) => g.kind)).toContain('CO2')
+    expect(mapped.gases.map((g) => g.kind)).toContain('Cl2')
+    expect(mapped.solids).toHaveLength(1)
+
+    const sim = createMicroSimulation({
+      seed: 42,
+      ions: [
+        { kind: 'Ba2+', count: 1 },
+        { kind: 'SO4^2-', count: 1 },
+      ],
+      temperatureC: 70,
+    })
+    sim.state.ions[0].x = 40
+    sim.state.ions[0].y = 30
+    sim.state.ions[1].x = 40.5
+    sim.state.ions[1].y = 30
+    const ev = sim.step(0.016)
+    expect(ev.some((e) => e.species === 'BaSO4')).toBe(true)
+    sim.setTemperature(90)
+    expect(sim.state.temperatureC).toBe(90)
+  })
+
+  it('uses high-contrast NB preview glass and crisp graduation ticks without regressing live glass', () => {
+    const clearPreview = createPreviewGlassMaterial(false)
+    const amberPreview = createPreviewGlassMaterial(true)
+    expect(clearPreview.uniforms.uEdgeColor.value.getHex()).toBe(0x1e4d7b)
+    expect(clearPreview.uniforms.uBodyColor.value.getHex()).toBe(0xbfe2fc)
+    expect(clearPreview.uniforms.uCenterAlpha.value).toBeCloseTo(0.28)
+    expect(clearPreview.uniforms.uEdgeAlpha.value).toBeCloseTo(0.94)
+    expect(clearPreview.uniforms.uPower.value).toBeCloseTo(1.9)
+    expect(amberPreview.uniforms.uEdgeColor.value.getHex()).toBe(0x6e370c)
+    expect(amberPreview.uniforms.uBodyColor.value.getHex()).toBe(0xc97b2c)
+    expect(amberPreview.uniforms.uCenterAlpha.value).toBeCloseTo(0.55)
+    expect(amberPreview.uniforms.uEdgeAlpha.value).toBeCloseTo(0.95)
+    clearPreview.dispose()
+    amberPreview.dispose()
+
+    const scene = new T.Scene()
+    const assets = createUnits(scene)
+    const beaker = {
+      id: 1,
+      key: 'beaker',
+      cap: 250,
+      vol: 0,
+      temp: 25,
+      sealed: false,
+      on: false,
+      folded: false,
+      gasMmol: {},
+    }
+    const amberBottle = { ...beaker, id: 2, key: 'amber', cap: 100 }
+    const previewBeaker = assets.addUnit(beaker, true)
+    const previewAmber = assets.addUnit(amberBottle, true)
+    const liveBeaker = assets.addUnit({ ...beaker, id: 3 }, false)
+
+    previewBeaker.show({ vessel: beaker, left: 0, top: 0, scale: 1, angle: 0 }, true, 0)
+    previewAmber.show({ vessel: amberBottle, left: 0, top: 0, scale: 1, angle: 0 }, true, 0)
+    liveBeaker.show({ vessel: beaker, left: 0, top: 0, scale: 1, angle: 0 }, true, 0)
+
+    const pGlass = assets.previewGlassMaterial('glass')
+    const pAmber = assets.previewGlassMaterial('amber')
+    const fGlass = assets.fastGlassMaterial('glass')
+    expect(pGlass).not.toBe(fGlass)
+
+    const collectMaterials = (root: T.Object3D) => {
+      const mats: T.Material[] = []
+      const lineMats: T.LineBasicMaterial[] = []
+      root.traverse((obj) => {
+        if (obj instanceof T.Mesh && obj.visible) mats.push(obj.material as T.Material)
+        if (obj instanceof T.LineSegments && obj.visible) lineMats.push(obj.material as T.LineBasicMaterial)
+      })
+      return { mats, lineMats }
+    }
+
+    const pb = collectMaterials(previewBeaker.root)
+    const pa = collectMaterials(previewAmber.root)
+    const lb = collectMaterials(liveBeaker.root)
+    expect(pb.mats).toContain(pGlass)
+    expect(pb.mats).not.toContain(fGlass)
+    expect(pa.mats).toContain(pAmber)
+    expect(lb.mats).toContain(fGlass)
+    expect(lb.mats).not.toContain(pGlass)
+    expect(pb.lineMats.some((m) => Math.abs(m.opacity - 0.95) < 1e-6)).toBe(true)
+    expect(lb.lineMats.some((m) => Math.abs(m.opacity - 0.88) < 1e-6)).toBe(true)
+
+    // Preview glass stays high-contrast even when bench switches to dark theme.
+    const edgeBefore = (pGlass as T.ShaderMaterial).uniforms.uEdgeColor.value.getHex()
+    assets.setDarkTheme(true)
+    expect((pGlass as T.ShaderMaterial).uniforms.uEdgeColor.value.getHex()).toBe(edgeBefore)
+    expect((fGlass as T.ShaderMaterial).uniforms.uEdgeColor.value.getHex()).not.toBe(0x2c4763)
+
+    previewBeaker.dispose()
+    previewAmber.dispose()
+    liveBeaker.dispose()
+    assets.dispose()
+  })
+
+  it('guards thumbnail readback against blank or near-empty transparent buffers', () => {
+    const empty = new Uint8Array(THUMBNAIL_SIZE * THUMBNAIL_SIZE * 4)
+    expect(hasVisibleThumbnailPixels(empty)).toBe(false)
+
+    // 15 pixels above threshold is still treated as blank.
+    for (let i = 0; i < MIN_VISIBLE_THUMBNAIL_PIXELS - 1; i++) {
+      empty[i * 4 + 3] = THUMBNAIL_ALPHA_THRESHOLD + 5
+    }
+    expect(hasVisibleThumbnailPixels(empty)).toBe(false)
+
+    // Low-alpha dust does not count.
+    for (let i = 0; i < 100; i++) {
+      empty[(50 + i) * 4 + 3] = THUMBNAIL_ALPHA_THRESHOLD
+    }
+    expect(hasVisibleThumbnailPixels(empty)).toBe(false)
+
+    // 16th pixel strictly above alpha 20 passes the guard.
+    empty[(MIN_VISIBLE_THUMBNAIL_PIXELS - 1) * 4 + 3] = THUMBNAIL_ALPHA_THRESHOLD + 1
+    expect(hasVisibleThumbnailPixels(empty)).toBe(true)
   })
 })

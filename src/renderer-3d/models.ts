@@ -17,7 +17,20 @@ export type Part =
   | 'lcd'
   | 'water'
   | 'hose'
+  | 'brass'
+  | 'cobalt'
 export type ToolGeometry = Map<Part, T.BufferGeometry>
+
+const FALLBACK_DIMENSIONS: Record<string, { width: number; height: number }> = {
+  buretClamp: { width: 136, height: 68 },
+  kipp: { width: 170, height: 292 },
+  ammeter: { width: 150, height: 120 },
+  voltmeter: { width: 150, height: 120 },
+  saltBridge: { width: 140, height: 112 },
+  buchner: { width: 128, height: 162 },
+  uTube: { width: 154, height: 186 },
+  cobaltGlass: { width: 110, height: 110 },
+}
 
 type P = [number, number, number?]
 const circle = (r: number, x: number, y: number, dz = 0): P[] =>
@@ -27,7 +40,7 @@ const circle = (r: number, x: number, y: number, dz = 0): P[] =>
     dz + Math.sin((i * Math.PI) / 12) * r,
   ])
 export function buildModel(key: string): ToolGeometry {
-  const { width: w, height: h } = devices[key]
+  const { width: w, height: h } = devices[key] ?? FALLBACK_DIMENSIONS[key] ?? { width: 80, height: 120 }
   const map = new Map<Part, T.BufferGeometry[]>()
   const add = (part: Part, g: T.BufferGeometry) => {
     const list = map.get(part) || []
@@ -220,8 +233,8 @@ export function buildModel(key: string): ToolGeometry {
         ],
         4.5,
       )
-      bar('blue', [c - 21, 188], [c + 21, 188], 5.5)
-      cyl('ceramic', c, 15, 15, 21)
+      // Valve socket housing (rotatable handle is mounted dynamically in units.ts).
+      add('glass', at(new T.CylinderGeometry(7.2, 7.2, 18, 20).rotateZ(Math.PI / 2), [c, 188, 0]))
       break
     case 'long':
     case 'funnel':
@@ -237,7 +250,11 @@ export function buildModel(key: string): ToolGeometry {
       break
     case 'buret':
     case 'rubberBuret':
-      bar(key === 'buret' ? 'blue' : 'rubber', [2, 277], [w - 2, 277], 4.5)
+      // Stopcock barrel / pinch clamp collar (rotatable handle mounted dynamically in units.ts).
+      add(
+        key === 'buret' ? 'glass' : 'rubber',
+        at(new T.CylinderGeometry(6.5, 6.5, 16, 18).rotateZ(Math.PI / 2), [c, 277, 0]),
+      )
       break
     case 'mortar':
       bar('ceramic', [70, 89, 6], [151, 12, 26], 12, 8.5)
@@ -252,16 +269,17 @@ export function buildModel(key: string): ToolGeometry {
       break
     }
     case 'stand':
-      box('iron', 95, 313, 182, 18, 86)
-      bar('steel', [35, 308], [35, 9], 5.5)
-      for (const [y, r] of [
-        [75, 28],
-        [205, 49],
-      ]) {
-        box('rubber', 35, y, 27, 21, 28)
-        bar('iron', [35, y], [128 - r, y], 4.5)
-        ring('steel', r, 128, y, 3.7)
-      }
+      // Sleek cast-iron base plate with beveled pad, vertical chrome rod, and adjustable bosshead sleeves.
+      box('iron', 95, h - 13, 182, 14, 92)
+      box('rubber', 95, h - 4, 186, 5, 96)
+      cyl('iron', 35, h - 24, 14, 14)
+      bar('steel', [35, h - 22], [35, 9], 5.8)
+      ball('steel', 35, 9, 6.2, 6.2, 6.2)
+      // Adjustable bosshead clamp sleeve (slides conceptually along rod).
+      box('iron', 35, 108, 24, 20, 24)
+      bar('brass', [14, 108], [32, 108], 3.2)
+      ball('brass', 12, 108, 5, 5, 4)
+      bar('steel', [35, 108], [86, 108], 4.2)
       break
     case 'tripod':
       ring('iron', 67, c, 24, 4.8)
@@ -288,18 +306,66 @@ export function buildModel(key: string): ToolGeometry {
       bar('steel', [8, 36], [55, 36], 4.6)
       box('rubber', 9, 35, 13, 25, 17)
       break
-    case 'bath':
-    case 'balance':
+    case 'balance': {
+      // Sleek electronic laboratory balance with stainless pan and recessed LCD bezel.
+      const depth = Math.max(96, w * 0.62)
+      box('ceramic', c, h - 22, w - 12, 34, depth)
+      box('rubber', c - w * 0.36, h - 4, 18, 6, depth * 0.86)
+      box('rubber', c + w * 0.36, h - 4, 18, 6, depth * 0.86)
+      // Angled front readout panel housing.
+      box('iron', c, h - 22, w * 0.72, 22, 10, depth * 0.5 + 3)
+      // Weighing pan support + brushed stainless steel pan.
+      cyl('steel', c, h - 44, 16, 10)
+      cyl('steel', c, h - 52, w * 0.36, 5)
+      ring('steel', w * 0.36, c, h - 54, 1.8)
+      // Minimal side windshield frame pillars (slim so pan & vessel stay visible).
+      for (const sx of [c - w * 0.38, c + w * 0.38]) {
+        box('steel', sx, h - 68, 3, 42, 3, -depth * 0.36)
+      }
+      bar('steel', [c - w * 0.38, h - 89, -depth * 0.36], [c + w * 0.38, h - 89, -depth * 0.36], 1.8)
+      // Small tare/unit tactile buttons.
+      box('blue', c + w * 0.25, h - 22, 10, 8, 4, depth * 0.5 + 7)
+      box('red', c + w * 0.16, h - 22, 10, 8, 4, depth * 0.5 + 7)
+      break
+    }
     case 'hotplate': {
-      const bath = key === 'bath',
-        r = w * 0.41
-      box('ceramic', c, h - 31, w - 16, 49, r * 1.78)
-      box('rubber', c, h - 7, w - 22, 9, r * 1.76)
-      cyl('steel', c, 30, r, 10)
-      cyl(bath ? 'water' : 'iron', c, 25, r - 4, 3)
-      box('lcd', c - 26, h - 27, 70, 21, 4, r * 0.92)
-      for (const [i, part] of (['blue', 'red'] as const).entries())
-        box(part, c + 31 + 22 * i, h - 27, 13, 13, 6, r * 0.94)
+      // Low-profile ceramic-top laboratory hotplate with rotary temp dial (heating glow added dynamically in units.ts).
+      const depth = Math.max(112, w * 0.62)
+      box('iron', c, h - 24, w - 12, 38, depth)
+      box('ceramic', c, h - 44, w - 20, 6, depth - 8)
+      box('rubber', c, h - 4, w - 22, 6, depth - 10)
+      // Raised heating plate ring rim.
+      cyl('iron', c, h - 49, w * 0.34, 4)
+      // Front rotary temperature knob & indicator housing.
+      add('rubber', at(new T.CylinderGeometry(10, 11, 10, 18).rotateX(Math.PI / 2), [c + w * 0.26, h - 22, depth * 0.5 + 4]))
+      add('brass', at(new T.CylinderGeometry(4, 4, 12, 12).rotateX(Math.PI / 2), [c + w * 0.26, h - 22, depth * 0.5 + 5]))
+      box('lcd', c - w * 0.18, h - 22, 46, 16, 4, depth * 0.5 + 2)
+      break
+    }
+    case 'bath': {
+      // Stainless steel water bath basin with rolled rim & visible inner cavity.
+      const r = w * 0.42
+      box('ceramic', c, h - 28, w - 14, 46, r * 1.6)
+      box('rubber', c, h - 5, w - 22, 8, r * 1.56)
+      // Stainless basin wall ring.
+      add(
+        'steel',
+        lathe([
+          [r * 0.88, 0],
+          [r, 0],
+          [r, 34],
+          [r + 5, 36],
+          [r + 5, 39],
+          [r - 4, 39],
+          [r - 4, 5],
+          [0, 5],
+          [0, 0],
+        ], 40).translate(0, h - 82, 0),
+      )
+      // Control panel bezel + switches.
+      box('lcd', c - 26, h - 26, 62, 18, 4, r * 0.8 + 2)
+      box('blue', c + 24, h - 26, 12, 12, 5, r * 0.8 + 3)
+      box('red', c + 42, h - 26, 12, 12, 5, r * 0.8 + 3)
       break
     }
     case 'beam':
@@ -336,18 +402,29 @@ export function buildModel(key: string): ToolGeometry {
             [56, 20],
             [49, 13],
             [0, 12],
-          ]),
+          ], 48),
         )
+        // Translucent alcohol fuel inside glass reservoir.
         cyl('water', c, h - 25, 50, 21)
-        cyl('ceramic', c, 70, 19, 18)
-        cyl('rubber', c, 57, 15, 9)
+        // Ceramic wick collar + braided cotton wick.
+        cyl('ceramic', c, 67, 18.5, 16)
+        cyl('brass', c, 57, 13.5, 8)
+        cyl('paper', c, 46, 6.2, 18)
       } else {
-        cyl('iron', c, h - 16, 59, 22)
-        cyl('steel', c, h - 64, 20, 78)
-        cyl('iron', c, 73, 16, 52)
-        cyl('steel', c, 48, 20, 12)
-        bar('steel', [c, h - 50], [w - 9, h - 50], 7)
-        cyl('blue', w - 13, h - 50, 10, 16)
+        // Bunsen / blast burner with heavy iron base, brass air-intake collar, and gas inlet barb (NO alcohol-lamp cap!).
+        cyl('iron', c, h - 14, 58, 20)
+        cyl('iron', c, h - 26, 26, 10)
+        // Brass air-intake collar with collar ring.
+        cyl('brass', c, h - 48, 21, 26)
+        ring('brass', 21.5, c, h - 40, 2)
+        // Vertical chrome mixing barrel.
+        cyl('steel', c, h - 98, 16, 78)
+        // Top flame spreader / nozzle collar.
+        cyl('brass', c, 62, 19, 12)
+        cyl('iron', c, 54, 15, 6)
+        // Gas inlet barb hose connection on right side.
+        bar('brass', [c, h - 38], [w - 8, h - 38], 6.5, 5.2)
+        cyl('brass', w - 10, h - 38, 7.5, 8)
       }
       break
     }
@@ -375,9 +452,13 @@ export function buildModel(key: string): ToolGeometry {
       ball('ceramic', c, 83, 8, 8, 3, 12)
       break
     case 'thermo':
-      bar('glass', [c, 8], [c, 220], 8)
-      bar('red', [c, 97, 0], [c, 222, 0], 2.2)
-      ball('red', c, 220, 7, 10, 7)
+      // Glass outer stem & bulb; dynamic red mercury/alcohol column tracks item.temp inside units.ts.
+      bar('glass', [c, 8], [c, 220], 7.8)
+      ball('red', c, 222, 6.8, 9.5, 6.8)
+      // Subtle graduation marks along the stem front.
+      for (let y = 26; y <= 194; y += 16) {
+        bar('iron', [c - 5.5, y, 7.2], [c + (y % 32 === 26 ? 3 : 0.5), y, 7.2], 0.55)
+      }
       break
     case 'timer':
     case 'clock': {
@@ -620,6 +701,228 @@ export function buildModel(key: string): ToolGeometry {
         1.4,
       )
       break
+    case 'buretClamp': {
+      // Butterfly double burette clamp: rod collar, central pivot, twin spring-loaded curved jaws.
+      box('iron', c, h * 0.5, 22, 20, 22)
+      bar('brass', [c, h * 0.5 + 16], [c, h * 0.5 - 16], 3.2)
+      for (const dir of [-1, 1] as const) {
+        const ax = c + dir * 24
+        bar('steel', [c + dir * 10, h * 0.5], [ax, h * 0.5], 4.2)
+        // Curved rubber-padded butterfly jaws.
+        pipe(
+          'steel',
+          [
+            [ax, h * 0.5],
+            [ax + dir * 16, h * 0.5 - 12],
+            [ax + dir * 34, h * 0.5 - 8],
+          ],
+          3.2,
+        )
+        pipe(
+          'steel',
+          [
+            [ax, h * 0.5],
+            [ax + dir * 16, h * 0.5 + 12],
+            [ax + dir * 34, h * 0.5 + 8],
+          ],
+          3.2,
+        )
+        cyl('rubber', ax + dir * 35, h * 0.5 - 7, 4.2, 8)
+        cyl('rubber', ax + dir * 35, h * 0.5 + 7, 4.2, 8)
+      }
+      break
+    }
+    case 'kipp': {
+      // Iconic 3-bulb stacked glass Kipp's apparatus with side gas stopcock & descending funnel stem.
+      add(
+        'glass',
+        lathe(
+          [
+            [0, 6],
+            [44, 6],
+            [62, 16],
+            [64, 34],
+            [52, 54],
+            [24, 70],
+            [24, 82],
+            [56, 100],
+            [68, 128],
+            [58, 156],
+            [28, 174],
+            [28, 186],
+            [56, 206],
+            [60, 232],
+            [48, 256],
+            [20, 270],
+            [22, 282],
+            [17, 282],
+            [15, 266],
+            [43, 252],
+            [54, 230],
+            [50, 208],
+            [22, 188],
+            [22, 172],
+            [52, 152],
+            [62, 128],
+            [50, 104],
+            [19, 84],
+            [19, 68],
+            [46, 52],
+            [58, 34],
+            [56, 18],
+            [40, 12],
+            [0, 12],
+          ],
+          48,
+        ).translate(-12, 0, 0),
+      )
+      // Internal thistle stem connecting top reservoir to bottom bulb.
+      pipe(
+        'glass',
+        [
+          [c - 12, 92],
+          [c - 12, 182],
+          [c - 12, h - 36],
+        ],
+        6.5,
+      )
+      // Side gas outlet tube & blue stopcock on middle reaction bulb.
+      pipe(
+        'glass',
+        [
+          [c + 44, h - 130],
+          [c + 70, h - 130],
+          [w - 8, h - 130],
+        ],
+        5.5,
+      )
+      bar('blue', [c + 64, h - 144], [c + 64, h - 116], 4.2)
+      cyl('rubber', c - 12, 12, 18, 12)
+      break
+    }
+    case 'ammeter':
+    case 'voltmeter': {
+      // Angled benchtop analog/digital meter with red (+) and black/iron (-) binding posts.
+      const accent: Part = key === 'ammeter' ? 'blue' : 'red'
+      box('iron', c, h - 22, w - 12, 34, 72)
+      box('rubber', c - w * 0.36, h - 4, 18, 6, 66)
+      box('rubber', c + w * 0.36, h - 4, 18, 6, 66)
+      // Slanted upper instrument console.
+      box(accent, c, h - 68, w - 18, 66, 46, -6)
+      box('ceramic', c, h - 72, w - 30, 50, 8, 16)
+      box('lcd', c, h - 74, w - 42, 38, 4, 19)
+      // Front binding posts: red (+) and black (-).
+      cyl('red', c - w * 0.24, h - 24, 9, 14, 30)
+      cyl('brass', c - w * 0.24, h - 24, 5, 18, 33)
+      cyl('rubber', c + w * 0.24, h - 24, 9, 14, 30)
+      cyl('steel', c + w * 0.24, h - 24, 5, 18, 33)
+      break
+    }
+    case 'saltBridge': {
+      // Inverted U-shaped glass tube filled with white agar gel & cotton plugs at both tips.
+      const arch: P[] = [
+        [20, h - 10],
+        [20, 44],
+        [28, 20],
+        [c, 14],
+        [w - 28, 20],
+        [w - 20, 44],
+        [w - 20, h - 10],
+      ]
+      pipe('glass', arch, 9)
+      pipe('ceramic', arch.slice(0), 5.6)
+      for (const x of [20, w - 20]) {
+        cyl('paper', x, h - 8, 7.2, 10)
+      }
+      break
+    }
+    case 'buchner': {
+      // White porcelain Büchner funnel with perforated plate and tapered drain stem.
+      add(
+        'ceramic',
+        lathe(
+          [
+            [6, 56],
+            [11, 64],
+            [52, 92],
+            [56, 104],
+            [56, 152],
+            [59, 156],
+            [59, 159],
+            [49, 159],
+            [49, 105],
+            [45, 98],
+            [6, 70],
+          ],
+          48,
+        ),
+      )
+      // Stem extending downward.
+      cyl('ceramic', c, h - 32, 7.5, 58)
+      // Recessed perforated filter plate with dark pinholes suggestion.
+      cyl('paper', c, h - 104, 48, 3)
+      for (const [dx, dz] of [
+        [0, 0],
+        [-16, 0],
+        [16, 0],
+        [0, -16],
+        [0, 16],
+        [-12, -12],
+        [12, 12],
+        [-12, 12],
+        [12, -12],
+      ]) {
+        cyl('iron', c + dx, h - 106, 2.2, 3.2, dz)
+      }
+      break
+    }
+    case 'uTube': {
+      // U-shaped glass drying tube with sidearm nipples and granular desiccant beads.
+      const uShape: P[] = [
+        [32, 24],
+        [32, h - 56],
+        [44, h - 22],
+        [c, h - 12],
+        [w - 44, h - 22],
+        [w - 32, h - 56],
+        [w - 32, 24],
+      ]
+      pipe('glass', uShape, 13)
+      // Left and right sidearms.
+      pipe(
+        'glass',
+        [
+          [6, 48],
+          [26, 48],
+        ],
+        4.6,
+      )
+      pipe(
+        'glass',
+        [
+          [w - 26, 48],
+          [w - 6, 48],
+        ],
+        4.6,
+      )
+      // Rubber stoppers on both top mouths.
+      cyl('rubber', 32, 20, 13, 14)
+      cyl('rubber', w - 32, 20, 13, 14)
+      // Granular white desiccant beads inside the bend.
+      for (let i = -3; i <= 3; i++) {
+        ball('paper', c + i * 11, h - 28 - Math.abs(i) * 7, 7, 6.5, 6.5, (i % 2) * 3)
+      }
+      break
+    }
+    case 'cobaltGlass': {
+      // Deep cobalt-blue optical glass plate in a slim protective frame.
+      box('cobalt', c, h * 0.5, w - 14, h - 14, 5)
+      box('rubber', c, 7, w - 6, 7, 9)
+      box('rubber', c, h - 7, w - 6, 7, 9)
+      box('rubber', 7, h * 0.5, 7, h - 6, 9)
+      box('rubber', w - 7, h * 0.5, 7, h - 6, 9)
+      break
+    }
   }
   return new Map(
     [...map].map(([part, pieces]) => {

@@ -8,7 +8,6 @@ export type V2Dialog =
   | null
   | 'console'
   | 'report'
-  | 'tasks'
   | 'plugins'
   | 'sensors'
   | 'micro'
@@ -16,6 +15,10 @@ export type V2Dialog =
   | 'settings'
   | 'help'
   | 'onboarding'
+
+export type V2Background = '默认' | '白色' | '浅灰' | '深色'
+
+export type V2CameraMode = 'perspective' | 'orthographic'
 
 export interface V2LogEntry {
   id: string
@@ -29,6 +32,24 @@ export interface V2Fx {
   kind: 'gas' | 'flame' | 'bubble' | 'precipitate' | 'smoke' | 'flash' | 'shake' | 'heat' | 'cold' | 'flow'
   at: number
   color?: string
+  /** Optional element symbol for flame tests (e.g. 'Na', 'K', 'Cu'). */
+  element?: string
+  /** Optional subtype hint (e.g. 'mist' vs 'smoke', 'boil'). */
+  variant?: string
+}
+
+export interface V2EquationEntry {
+  equation: string
+  summary: string
+  at: number
+}
+
+export interface V2ShelfDrag {
+  kind: 'apparatus' | 'reagent'
+  key: string
+  label: string
+  clientX: number
+  clientY: number
 }
 
 export interface V2UiState {
@@ -41,12 +62,44 @@ export interface V2UiState {
   hoverVessel: number
   notice: string
   noticeKind: 'info' | 'success' | 'danger'
+  /** Latest transient FX per vessel (kept for backward compatibility). */
   fx: Record<number, V2Fx>
+  /** Multi-FX map per vessel so simultaneous bubble/heat/smoke/precipitate do not overwrite each other. */
+  fxMap: Record<number, V2Fx[]>
+  /** Live balanced equation & phenomenon summary per reacting vessel. */
+  equations: Record<number, V2EquationEntry>
+  /** vesselId -> wall timestamp (ms) when glass cracked/shattered (passed as ModelPose.shatterAt). */
+  shatterMap: Record<number, number>
+  /** vesselId -> wall timestamp (ms) of most recent stirring action (drives ModelPose.stirring). */
+  stirMap: Record<number, number>
+  /** Active drag payload from NB-style right apparatus/reagent shelf. */
+  shelfDrag: V2ShelfDrag | null
   logs: V2LogEntry[]
   events: SimEvent[]
   reducedMotion: boolean
   theme: 'light' | 'dark'
+  background: V2Background
+  cameraMode: V2CameraMode
+  cobaltGlass: boolean
+  /** When true, Inspector hides unmeasured pH/temp/mass/mmol until measured by real probe/balance/indicator. */
+  observationMode: boolean
+  /** Show live balanced chemical equations & phenomena floating on reacting vessels. */
+  showEquations: boolean
+  /** Collapsible NB-style right apparatus/reagent shelf. */
+  shelfCollapsed: boolean
+  /** On-demand inspector drawer (keeps bench canvas spacious by default). */
+  inspectorOpen: boolean
+  /** Non-blocking floating live sensor graph panel. */
+  sensorsPanelOpen: boolean
+  /** Non-blocking floating MicroView panel for the specified vessel id (null = closed). */
+  microVesselId: number | null
+  /** 3D CrystalViewer floating window. */
+  crystalOpen: boolean
   sound: boolean
+  /** Normalized sound volume in [0, 1]. */
+  soundVolume: number
+  /** Whether continuous ambient sound beds (burners, bubbling, fume hood) are active. */
+  continuousSound: boolean
   savedAt: number
   onboardingStep: number
   builtInHeat: boolean
@@ -85,6 +138,12 @@ export type AddSpeciesOptions = {
   concentrationM?: number
 }
 
+export type SpawnReagentOptions = {
+  volumeMl?: number
+  concentrationM?: number
+  mmol?: number
+}
+
 /** High-level wrappers around dispatch() for UI code. */
 export interface V2Actions {
   addVessel(key: string, x?: number, y?: number): number | null
@@ -110,3 +169,4 @@ export const APP_VERSION = '2.0.0'
 export const V2_STORAGE_PREFIX = 'zhiwei.v2.'
 export const V2_WORKBENCH_KEY = 'zhiwei.v2.workbench'
 export const V2_ARCHIVE_KEY = 'zhiwei.v2.archives'
+export const V2_ONBOARDED_KEY = 'zhiwei.v2.onboarded'

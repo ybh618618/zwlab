@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { stopAudioBeds, syncWorldAudioBeds } from './audio'
 import { actions, useV2 } from './store'
 
 export const SIM_STEP_MS = 50
@@ -19,7 +20,18 @@ export function startSimulation(intervalMs: number = SIM_STEP_MS): () => void {
     const every = Math.max(10, Number.isFinite(intervalMs) ? intervalMs : SIM_STEP_MS)
     timer = setInterval(() => {
       try {
-        useV2.getState().step(SIM_STEP_MS)
+        const s = useV2.getState()
+        if (s.paused) {
+          syncWorldAudioBeds(s.world, { enabled: s.sound, paused: true, continuous: s.continuousSound })
+          return
+        }
+        s.step(SIM_STEP_MS)
+        const next = useV2.getState()
+        syncWorldAudioBeds(next.world, {
+          enabled: next.sound,
+          paused: next.paused,
+          continuous: next.continuousSound,
+        })
       } catch {
         /* keep the loop alive if a single step fails */
       }
@@ -41,6 +53,7 @@ export function stopSimulation(): void {
     timer = undefined
   }
   subscribers = 0
+  stopAudioBeds()
 }
 
 /** Convenience hook for components; the app shell owns the primary loop. */

@@ -142,27 +142,35 @@ export function createTubeRenderer(opts: { tracker?: ResourceTracker } = {}): Tu
   const tracker = opts.tracker ?? new ResourceTracker()
   const group = new T.Group()
   const materials = new Map<string, T.MeshStandardMaterial>()
-  const meshes = new Map<string, { mesh: T.Mesh; signature: string }>()
+  const meshes = new Map<string, { holder: T.Group; mesh: T.Mesh; signature: string }>()
+  const collarGeometry = tracker.trackGeometry(new T.CylinderGeometry(1, 1.15, 1, 12))
+  const collarMaterial = tracker.trackMaterial(
+    new T.MeshStandardMaterial({ color: 0x3a434d, roughness: 0.72, metalness: 0.08 }),
+  )
 
   const materialFor = (kind: TubeKind, colorOverride?: string) => {
     const style = TUBE_STYLES[kind] ?? TUBE_STYLES['gas-tube']
     const key = kind + ':' + (colorOverride ?? style.color)
     let material = materials.get(key)
     if (!material) {
+      const isGlassTube = kind === 'gas-tube' && (!colorOverride || colorOverride === style.color)
       material = tracker.trackMaterial(
         new T.MeshStandardMaterial({
           color: colorOverride ?? style.color,
-          roughness: style.roughness,
-          metalness: style.metalness,
+          roughness: isGlassTube ? 0.12 : style.roughness,
+          metalness: isGlassTube ? 0.06 : style.metalness,
           emissive: style.emissive ? new T.Color(style.emissive) : 0x000000,
-          transparent: kind === 'liquid-drop',
-          opacity: kind === 'liquid-drop' ? 0.8 : 1,
+          transparent: kind === 'liquid-drop' || isGlassTube,
+          opacity: kind === 'liquid-drop' ? 0.8 : isGlassTube ? 0.68 : 1,
         }),
       )
       materials.set(key, material)
     }
     return material
   }
+
+  const needsCollars = (kind: TubeKind) =>
+    kind === 'gas-tube' || kind === 'coolant-hose' || kind === 'coolant-in' || kind === 'coolant-out'
 
   return {
     group,
@@ -175,7 +183,7 @@ export function createTubeRenderer(opts: { tracker?: ResourceTracker } = {}): Tu
         let entry = meshes.get(tube.id)
         if (!entry || entry.signature !== signature) {
           if (entry) {
-            group.remove(entry.mesh)
+            group.remove(entry.holder)
             tracker.releaseGeometry(entry.mesh.geometry)
           }
           const points =
@@ -190,14 +198,31 @@ export function createTubeRenderer(opts: { tracker?: ResourceTracker } = {}): Tu
             new T.Vector3(...points[2]),
             new T.Vector3(...points[3]),
           )
+          const rad = tube.radius ?? style.radius
           const geometry = tracker.trackGeometry(
-            new T.TubeGeometry(curve, 28, tube.radius ?? style.radius, 8, false),
+            new T.TubeGeometry(curve, 32, rad, 10, false),
           )
+          const holder = new T.Group()
+          holder.name = 'tube:' + tube.id
           const mesh = new T.Mesh(geometry, materialFor(tube.kind, tube.color))
           mesh.renderOrder = 2
           mesh.frustumCulled = false
-          group.add(mesh)
-          entry = { mesh, signature }
+          holder.add(mesh)
+          if (needsCollars(tube.kind)) {
+            const up = new T.Vector3(0, 1, 0)
+            for (const t of [0, 1] as const) {
+              const pt = curve.getPoint(t)
+              const tan = curve.getTangent(t).normalize()
+              const collar = new T.Mesh(collarGeometry, collarMaterial)
+              collar.position.copy(pt)
+              collar.quaternion.setFromUnitVectors(up, t === 0 ? tan : tan.clone().negate())
+              collar.scale.set(rad * 1.48, rad * 2.1, rad * 1.48)
+              collar.renderOrder = 3
+              holder.add(collar)
+            }
+          }
+          group.add(holder)
+          entry = { holder, mesh, signature }
           meshes.set(tube.id, entry)
         } else {
           entry.mesh.material = materialFor(tube.kind, tube.color)
@@ -205,17 +230,22 @@ export function createTubeRenderer(opts: { tracker?: ResourceTracker } = {}): Tu
       }
       for (const [id, entry] of [...meshes]) {
         if (visible.has(id)) continue
-        group.remove(entry.mesh)
+        group.remove(entry.holder)
         tracker.releaseGeometry(entry.mesh.geometry)
         meshes.delete(id)
       }
     },
     dispose() {
       group.removeFromParent()
-      for (const entry of meshes.values()) tracker.releaseGeometry(entry.mesh.geometry)
+      for (const entry of meshes.values()) {
+        group.remove(entry.holder)
+        tracker.releaseGeometry(entry.mesh.geometry)
+      }
       meshes.clear()
       for (const material of materials.values()) tracker.releaseMaterial(material)
       materials.clear()
+      tracker.releaseGeometry(collarGeometry)
+      tracker.releaseMaterial(collarMaterial)
     },
     stats() {
       return {

@@ -178,18 +178,19 @@ export function stepPhaseSplit(vessel: VesselChemState, opts: PhaseSplitOptions 
       if (vol > 0) org.density = mass / vol
       if (!(org.volumeMl > 0)) org.volumeMl = vol
       if (opts.shake) {
+        const orgOnTop = org.density < vessel.aqueous.density
         events.push({
           type: 'phase-split',
           atMs,
           severity: 'info',
-          message: '液体分为水/有机两相',
+          message: orgOnTop ? '液体分层：下层为水相、上层为有机相' : '液体分层：下层为有机相、上层为水相',
           data: {
             layers: 2,
             organicVolumeMl: org.volumeMl,
             aqueousVolumeMl: vessel.aqueous.volumeMl,
             organicDensity: org.density,
             aqueousDensity: vessel.aqueous.density,
-            organicOnTop: org.density < vessel.aqueous.density,
+            organicOnTop: orgOnTop,
           },
         })
       }

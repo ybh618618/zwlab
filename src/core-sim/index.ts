@@ -15,7 +15,6 @@ export * from './schema/migrate'
 export * from './graph/index'
 export * from './compliance/index'
 export * from './sensors/index'
-export * from './tasks/index'
 export * from './plugins/index'
 export * from './world'
 

@@ -10,6 +10,7 @@ export type EmitterKind =
   | 'boil'
   | 'flame'
   | 'mist'
+  | 'smoke'
   | 'vapor'
   | 'stream'
   | 'droplet'
@@ -17,6 +18,7 @@ export type EmitterKind =
   | 'shard'
   | 'shockwave'
   | 'spark'
+  | 'ember'
 
 export const KIND_PRIORITY: Record<EmitterKind, number> = {
   shard: 95,
@@ -26,8 +28,10 @@ export const KIND_PRIORITY: Record<EmitterKind, number> = {
   droplet: 80,
   flame: 74,
   spark: 68,
+  ember: 66,
   boil: 64,
   bubble: 56,
+  smoke: 50,
   vapor: 46,
   mist: 36,
 }
@@ -351,6 +355,7 @@ export interface ParticleSystemStats {
 
 export interface ParticleSystemHandle {
   points: T.Points
+  shockwaveGroup: T.Group
   update(emitters: readonly EmitterRequest[], opts?: ParticleFrameOptions): AllocationPlan
   setCobaltGlass(on: boolean): void
   spawnShardBurst(pose: ShatterPose, view: ShardView): void
@@ -432,11 +437,10 @@ export function createParticleSystem(opts: ParticleSystemOptions = {}): Particle
     view: ShardView
     pose: ShatterPose
   }[] = []
-  const ringGeometry = tracker.trackGeometry(new T.RingGeometry(0.86, 1, 48))
-  const ringMaterial = tracker.trackMaterial(
-    new T.MeshBasicMaterial({ color: 0xdcefff, transparent: true, opacity: 0.55, side: T.DoubleSide, depthWrite: false }),
-  )
-  const shockwaves: { mesh: T.Mesh; start: number; duration: number }[] = []
+  const shockwaveGroup = new T.Group()
+  shockwaveGroup.name = 'shockwaves'
+  const ringGeometry = tracker.trackGeometry(new T.RingGeometry(0.84, 1, 48))
+  const shockwaves: { mesh: T.Mesh; material: T.MeshBasicMaterial; start: number; duration: number }[] = []
 
   const writeParticle = (index: number, p: {
     origin: [number, number, number]
@@ -529,21 +533,32 @@ export function createParticleSystem(opts: ParticleSystemOptions = {}): Particle
         size = baseSize * (kind === 'spark' ? 0.55 : 1) * (0.55 + random() * 0.8)
         kindCode = 1
         alpha = kind === 'spark' ? 0.95 : 0.8
-      } else if (kind === 'mist' || kind === 'vapor') {
-        const r = Math.sqrt(random()) * spread * 0.6
+      } else if (kind === 'ember') {
+        const r = Math.sqrt(random()) * spread * 0.45
+        const a = random() * Math.PI * 2
+        position = [origin[0] + Math.cos(a) * r, origin[1] + random() * 2, origin[2] + Math.sin(a) * r]
+        color = request.color ?? (random() > 0.35 ? '#ff6a1a' : '#ffcf56')
+        life = 0.28 + random() * 0.35
+        velocity = [(random() - 0.5) * 14, 18 + random() * 28, (random() - 0.5) * 14]
+        accel = [0, 8, 0]
+        size = baseSize * (0.45 + random() * 0.5)
+        kindCode = 1
+        alpha = 0.96
+      } else if (kind === 'mist' || kind === 'vapor' || kind === 'smoke') {
+        const r = Math.sqrt(random()) * spread * (kind === 'smoke' ? 0.55 : 0.6)
         const a = random() * Math.PI * 2
         position = [origin[0] + Math.cos(a) * r, origin[1] + random() * 10, origin[2] + Math.sin(a) * r]
-        life = kind === 'mist' ? 1.6 + random() * 1.6 : 1.1 + random() * 1.1
+        life = kind === 'smoke' ? 2.1 + random() * 1.8 : kind === 'mist' ? 1.6 + random() * 1.6 : 1.1 + random() * 1.1
         velocity = applyFumeHoodBias(
-          [(random() - 0.5) * 12, 16 * speed * (0.5 + random() * 0.7), (random() - 0.5) * 12],
-          !!(request.fumeHood),
-          kind === 'mist' ? 1 : 0.7,
+          [(random() - 0.5) * (kind === 'smoke' ? 16 : 12), (kind === 'smoke' ? 22 : 16) * speed * (0.5 + random() * 0.7), (random() - 0.5) * 12],
+          !!request.fumeHood,
+          kind === 'mist' ? 1 : kind === 'smoke' ? 0.85 : 0.7,
         )
-        accel = [-8, 2, -4]
-        color = request.color ?? (kind === 'mist' ? '#ffffff' : '#f4fbff')
-        size = baseSize * (1.8 + random() * 1.4)
-        drag = 0.5
-        alpha = kind === 'mist' ? 0.42 : 0.5
+        accel = [-6, kind === 'smoke' ? 6 : 2, -3]
+        color = request.color ?? (kind === 'smoke' ? '#f0f2f5' : kind === 'mist' ? '#ffffff' : '#f4fbff')
+        size = baseSize * (kind === 'smoke' ? 2.4 + random() * 1.6 : 1.8 + random() * 1.4)
+        drag = kind === 'smoke' ? 0.38 : 0.5
+        alpha = kind === 'smoke' ? 0.68 : kind === 'mist' ? 0.42 : 0.5
       } else if (kind === 'stream' || kind === 'droplet') {
         const t = random()
         const p = pourStreamPoint(origin, target, t, kind === 'stream' ? 22 : 14)
@@ -602,11 +617,21 @@ export function createParticleSystem(opts: ParticleSystemOptions = {}): Particle
       })
     }
     if (kind === 'shockwave') {
-      const mesh = new T.Mesh(ringGeometry, ringMaterial)
+      const waveMaterial = tracker.trackMaterial(
+        new T.MeshBasicMaterial({
+          color: request.color ?? 0xe8f6ff,
+          transparent: true,
+          opacity: 0.62,
+          side: T.DoubleSide,
+          depthWrite: false,
+        }),
+      )
+      const mesh = new T.Mesh(ringGeometry, waveMaterial)
       mesh.position.set(origin[0], origin[1], origin[2])
-      mesh.rotation.x = -Math.PI / 2
-      mesh.renderOrder = 5
-      shockwaves.push({ mesh, start: nowMs, duration: 0.5 })
+      mesh.rotation.x = -Math.PI * 0.15
+      mesh.renderOrder = 7
+      shockwaveGroup.add(mesh)
+      shockwaves.push({ mesh, material: waveMaterial, start: nowMs, duration: 0.55 })
     }
   }
 
@@ -617,7 +642,11 @@ export function createParticleSystem(opts: ParticleSystemOptions = {}): Particle
     material.uniforms.uTime.value = time
     material.uniforms.uCobaltGlass.value = cobaltGlass ? 1 : 0
     const fumeHood = frameOpts.fumeHood ?? false
-    const requests = emitters.map((e) => (e.fumeHood === undefined && (e.kind === 'mist' || e.kind === 'vapor') ? { ...e, fumeHood } : e))
+    const requests = emitters.map((e) =>
+      e.fumeHood === undefined && (e.kind === 'mist' || e.kind === 'vapor' || e.kind === 'smoke')
+        ? { ...e, fumeHood }
+        : e,
+    )
     const plan = allocateParticles(requests, capacity)
     lastPlan = plan
     lastRequested = plan.total + plan.dropped
@@ -636,12 +665,13 @@ export function createParticleSystem(opts: ParticleSystemOptions = {}): Particle
       const k = (now - wave.start) / (wave.duration * 1000)
       if (k >= 1) {
         wave.mesh.removeFromParent()
+        tracker.releaseMaterial(wave.material)
         shockwaves.splice(i, 1)
         continue
       }
-      const radius = 8 + k * 95
+      const radius = 10 + k * 110
       wave.mesh.scale.set(radius, radius, radius)
-      ;(wave.mesh.material as T.MeshBasicMaterial).opacity = 0.55 * (1 - k)
+      wave.material.opacity = 0.62 * (1 - k)
     }
     for (const [i, layer] of [...shardLayers.entries()].reverse()) {
       const result = layer.layer.step(now, layer.view)
@@ -665,6 +695,7 @@ export function createParticleSystem(opts: ParticleSystemOptions = {}): Particle
 
   return {
     points,
+    shockwaveGroup,
     update,
     setCobaltGlass(on: boolean) {
       cobaltGlass = on
@@ -678,14 +709,17 @@ export function createParticleSystem(opts: ParticleSystemOptions = {}): Particle
     },
     dispose() {
       points.removeFromParent()
-      for (const wave of shockwaves) wave.mesh.removeFromParent()
+      shockwaveGroup.removeFromParent()
+      for (const wave of shockwaves) {
+        wave.mesh.removeFromParent()
+        tracker.releaseMaterial(wave.material)
+      }
       shockwaves.length = 0
       for (const layer of shardLayers) layer.layer.dispose()
       shardLayers.length = 0
       tracker.releaseGeometry(geometry)
       tracker.releaseGeometry(ringGeometry)
       tracker.releaseMaterial(material)
-      tracker.releaseMaterial(ringMaterial)
     },
     stats(): ParticleSystemStats {
       return {

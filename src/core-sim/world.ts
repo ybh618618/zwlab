@@ -4,18 +4,21 @@ import { getSpecies } from './catalog/species'
 import { chemicals as legacyChemicals, rules as legacyRules, type Rule as LegacyRule } from './catalog/legacyChemistry'
 import { molar as legacyMolar } from './catalog/elements'
 import {
-  addEdge, removeEdge, syncGraphPorts, validateConnection, validateDistillation, filtrationDiagnosis,
+  addEdge, coolantConnected, removeEdge, syncGraphPorts, validateConnection, validateDistillation, filtrationDiagnosis,
 } from './graph/index'
 import {
   ATM_KPA, airForHeadspace, applySuckBack, applySplintTest, flameColorsInVessel,
-  gasMolesMmol, gasPressure, headspaceMlOf, speciesMolarMass, stepGasNetwork,
+  gasMolesMmol, gasPressure, headspaceMlOf, normalizeAngleDeg, speciesMolarMass, stepGasNetwork,
 } from './solvers/gasNetwork'
 import { diagnoseAction, stepExposure } from './compliance/index'
 import { recordSensorSamples } from './sensors/index'
 import { stepKinetics } from './solvers/kinetics'
 import { equilibrateVessel } from './solvers/equilibrium'
 import { stepPhaseSplit } from './solvers/phaseSplit'
-import { evaluateTask } from './tasks/index'
+import {
+  boilingPointOf, coolingRate, crystallizeExcess, evaporate, heatCapacityJK, mixDilution,
+  solubilityAt, solutionDensity,
+} from './solvers/thermo'
 
 type Flags = Record<string, unknown>
 
@@ -106,8 +109,28 @@ function ensureAqueous(vessel: WorldVessel, volumeMl = 0): NonNullable<VesselChe
   return vessel.chem.aqueous
 }
 
-function ensureOrganic(vessel: WorldVessel, volumeMl = 0): NonNullable<VesselChemState['organic']> {
-  if (!vessel.chem.organic) vessel.chem.organic = { solvent: 'organic', volumeMl: 0, density: 1.6, species: {} }
+export const ORGANIC_DENSITIES: Record<string, number> = {
+  CCl4: 1.594, 四氯化碳: 1.594, CHCl3: 1.489, CH2Cl2: 1.325, C6H6: 0.879, 苯: 0.879,
+  C7H8: 0.867, 甲苯: 0.867, C6H12: 0.779, 环己烷: 0.779, CH3COOC2H5: 0.902, 乙酸乙酯: 0.902,
+  CH3COOCH3: 0.932, C2H5OC2H5: 0.713, 乙醚: 0.713, C6H14: 0.659, 己烷: 0.659,
+  C2H5Br: 1.46, C6H5Br: 1.495, C6H5NO2: 1.204, C2H4Br2: 2.18, C2H2Br4: 2.96,
+  'Br2:CCl4': 1.59, 'I2:CCl4': 1.59,
+}
+
+export function organicDensityOf(speciesId: string): number {
+  const id = normalizeSpeciesId(speciesId)
+  if (ORGANIC_DENSITIES[id] !== undefined) return ORGANIC_DENSITIES[id]
+  const spec = getSpecies(id)
+  if (spec?.density && spec.density > 0) return spec.density
+  return 0.9
+}
+
+function ensureOrganic(vessel: WorldVessel, volumeMl = 0, speciesId?: string): NonNullable<VesselChemState['organic']> {
+  if (!vessel.chem.organic) {
+    vessel.chem.organic = { solvent: 'organic', volumeMl: 0, density: speciesId ? organicDensityOf(speciesId) : 0.9, species: {} }
+  } else if (speciesId && vessel.chem.organic.volumeMl <= 1e-9 && Object.keys(vessel.chem.organic.species).length === 0) {
+    vessel.chem.organic.density = organicDensityOf(speciesId)
+  }
   if (volumeMl > 0) vessel.chem.organic.volumeMl += volumeMl
   return vessel.chem.organic
 }
@@ -218,13 +241,17 @@ export function grossMassG(vessel: WorldVessel): number {
   let mass = getApparatus(vessel.key)?.tareMassG ?? 0
   const aq = vessel.chem.aqueous
   if (aq) {
-    mass += aq.volumeMl * (aq.density || 1)
+    mass += aq.volumeMl * 1.0
     for (const [id, mmol] of Object.entries(aq.species)) if (id !== 'H2O') mass += speciesMassG(id, mmol)
   }
   const org = vessel.chem.organic
   if (org) {
-    mass += org.volumeMl * (org.density || 1)
-    for (const [id, mmol] of Object.entries(org.species)) mass += speciesMassG(id, mmol)
+    const orgEntries = Object.entries(org.species).filter(([, m]) => m > 1e-12)
+    if (orgEntries.length > 0) {
+      for (const [id, mmol] of orgEntries) mass += speciesMassG(id, mmol)
+    } else {
+      mass += org.volumeMl * (org.density || 0.9)
+    }
   }
   for (const solid of vessel.chem.solids) mass += speciesMassG(solid.speciesId, solid.mmol)
   for (const [id, mmol] of Object.entries(vessel.chem.gasMmol)) mass += speciesMassG(id, mmol)
@@ -315,19 +342,97 @@ function applyLegacyRule(vessel: WorldVessel, rule: LegacyRule, extent: number, 
   void dtSeconds
 }
 
+function solidToAqueousId(solidId: string): string | undefined {
+  if (solidId === 'boilingChips' || BOILING_CHIPS.has(solidId)) return undefined
+  if (solidId === 'CuSO4·5H2O' || solidId === 'CuSO4:s') return 'CuSO4'
+  if (solidId === 'Na2CO3·10H2O' || solidId === 'Na2CO3:s') return 'Na2CO3'
+  if (solidId.endsWith(':s')) {
+    const base = solidId.slice(0, -2)
+    return getSpecies(base)?.phase === 'aq' ? base : undefined
+  }
+  const spec = getSpecies(solidId)
+  if (spec?.solubility25M !== undefined && spec.solubility25M > 0.05 && spec.phase === 's') {
+    return solidId
+  }
+  return undefined
+}
+
+/** Continuously dissolve soluble solids when water is present, applying dissolution enthalpy. */
+function dissolveSolubleSolids(vessel: WorldVessel, dtSeconds: number, atMs: number, events: SimEvent[]): boolean {
+  const aq = vessel.chem.aqueous
+  if (!aq || aq.volumeMl <= 0 || vessel.chem.solids.length === 0 || dtSeconds <= 0) return false
+  const T = vessel.chem.temperatureC
+  const stirBoost = flagBool(vessel, 'stirring') || flagNumber(vessel, 'stirUntilMs', 0) > atMs ? 3.5 : 1.0
+  let any = false
+  for (const solid of [...vessel.chem.solids]) {
+    if (solid.mmol <= 1e-9 || solid.coatingOn) continue
+    const aqId = solidToAqueousId(solid.speciesId)
+    if (!aqId) continue
+    const satM = solubilityAt(aqId, T) ?? getSpecies(aqId)?.solubility25M ?? getSpecies(solid.speciesId)?.solubility25M
+    if (satM === undefined || satM <= 0) continue
+    const curM = (aq.species[aqId] ?? 0) / aq.volumeMl
+    const deficitM = satM - curM
+    if (deficitM <= 1e-6) continue
+    const maxBySat = deficitM * aq.volumeMl
+    const kDiss = 0.8 * Math.max(0.2, solid.surfaceAreaFactor) * stirBoost
+    const frac = 1 - Math.exp(-kDiss * dtSeconds)
+    const dissolve = Math.min(solid.mmol, maxBySat * frac)
+    if (dissolve <= 1e-9) continue
+    solid.mmol -= dissolve
+    aq.species[aqId] = (aq.species[aqId] ?? 0) + dissolve
+    // Hydrates release crystal water when dissolving
+    if (solid.speciesId === 'CuSO4·5H2O') aq.volumeMl += (dissolve * 5 * 18.015) / 1000
+    else if (solid.speciesId === 'Na2CO3·10H2O') aq.volumeMl += (dissolve * 10 * 18.015) / 1000
+    const dH = getSpecies(solid.speciesId)?.dissolutionHeatKJPerMol ?? getSpecies(aqId)?.dissolutionHeatKJPerMol ?? 0
+    if (dH !== 0) {
+      const heatJ = -(dissolve / 1000) * dH * 1000
+      const cap = heatCapacityJK(vessel.chem)
+      vessel.chem.temperatureC = Math.max(-273.15, Math.min(3500, vessel.chem.temperatureC + heatJ / cap))
+    }
+    any = true
+    events.push({
+      type: 'dissolution',
+      atMs,
+      vesselId: vessel.id,
+      amountMmol: dissolve,
+      severity: 'info',
+      message: `${vessel.name}：${solid.speciesId} 溶解 ${dissolve.toFixed(2)} mmol`,
+      data: { species: solid.speciesId, aqueousSpecies: aqId, dissolvedMmol: dissolve, temperatureC: vessel.chem.temperatureC },
+    })
+  }
+  if (any) {
+    vessel.chem.solids = vessel.chem.solids.filter((s) => s.mmol > 1e-9)
+    // Refresh aqueous density for the dominant dissolved solute
+    const dominant = Object.entries(aq.species)
+      .filter(([id, m]) => id !== 'H2O' && m > 0)
+      .sort((a, b) => b[1] - a[1])[0]
+    if (dominant) aq.density = solutionDensity(dominant[1] / aq.volumeMl, dominant[0], vessel.chem.temperatureC)
+  }
+  return any
+}
+
 function runChemistry(state: WorldState, vessel: WorldVessel, dtSeconds: number, events: SimEvent[]): boolean {
   if (flagBool(vessel, 'cracked')) return false
   // Primary path: core-chem kinetics + ionic equilibrium (stable semantic rules, charge balance, precipitation).
   try {
     if (vesselSpeciesSet(vessel).size === 0) return false
-    const trigger = flagBool(vessel, 'ignited') ? '点燃' : flagBool(vessel, 'electrolyzing') ? '通电' : vessel.heat?.active || vessel.chem.temperatureC >= 60 ? '加热' : '常温'
-    const kin = stepKinetics(vessel.chem, dtSeconds, { timeMs: state.timeMs, trigger, temperatureC: vessel.chem.temperatureC })
+    const dissolved = dissolveSolubleSolids(vessel, dtSeconds, state.timeMs, events)
+    const electrolyzing = flagBool(vessel, 'electrolyzing')
+    const light = flagBool(vessel, 'light')
+    const trigger = flagBool(vessel, 'ignited') ? '点燃' : electrolyzing ? '通电' : light ? '光照' : vessel.heat?.active || vessel.chem.temperatureC >= 60 ? '加热' : '常温'
+    const kin = stepKinetics(vessel.chem, dtSeconds, {
+      timeMs: state.timeMs,
+      trigger,
+      temperatureC: vessel.chem.temperatureC,
+      electrolysis: electrolyzing,
+      light,
+    })
     const eq = equilibrateVessel(vessel.chem, { dtSeconds, timeMs: state.timeMs })
     for (const event of [...kin.events, ...eq.events]) {
       events.push({ ...event, atMs: state.timeMs, vesselId: event.vesselId ?? vessel.id })
     }
     syncHeadspace(vessel)
-    return Object.keys(kin.extent).length > 0 || kin.events.length > 0 || eq.events.length > 0
+    return dissolved || Object.keys(kin.extent).length > 0 || kin.events.length > 0 || eq.events.length > 0
   } catch {
     // Fallback: legacy rule snapshot (kept for malformed third-party species or if chem-core throws).
   }
@@ -462,10 +567,41 @@ export function molarVaporVolumeMl(id: string): number {
   return mass > 0 ? mass / 1000 : 0.0224
 }
 
-/** Batch distillation cut of volumeMl from vessel.aqueous into a receiver via Raoult vapor composition. */
+/** Batch distillation cut of volumeMl from vessel.aqueous (or vessel.organic) into a receiver via Raoult vapor composition. */
 export function distillCut(from: WorldVessel, volumeMl: number, receiver?: WorldVessel): { fromAqueous: boolean; collectedMl: number; distillate: Record<string, number>; vaporAt: number } {
   const aq = from.chem.aqueous
-  if (!aq || aq.volumeMl <= 1e-9) return { fromAqueous: false, collectedMl: 0, distillate: {}, vaporAt: from.chem.temperatureC }
+  if (!aq || aq.volumeMl <= 1e-9) {
+    // Support pure organic / organic-mixture distillation.
+    const org = from.chem.organic
+    if (!org || org.volumeMl <= 1e-9) return { fromAqueous: false, collectedMl: 0, distillate: {}, vaporAt: from.chem.temperatureC }
+    const target = Math.min(volumeMl, org.volumeMl)
+    const frac = target / org.volumeMl
+    const distilled: Record<string, number> = {}
+    let weightedBp = 0
+    let totalMmol = 0
+    for (const [id, mmol] of Object.entries(org.species)) {
+      if (mmol <= 1e-9) continue
+      const take = mmol * frac
+      org.species[id] = Math.max(0, mmol - take)
+      if (org.species[id] <= 1e-9) delete org.species[id]
+      distilled[id] = (distilled[id] ?? 0) + take
+      const bp = VOLATILE_BOILING_POINTS[normalizeSpeciesId(id)] ?? getSpecies(id)?.boilingPoint ?? from.chem.temperatureC
+      weightedBp += bp * take
+      totalMmol += take
+      if (receiver) {
+        const rx = ensureOrganic(receiver, 0, id)
+        rx.species[id] = (rx.species[id] ?? 0) + take
+      }
+    }
+    org.volumeMl = Math.max(0, org.volumeMl - target)
+    if (receiver) {
+      const rx = ensureOrganic(receiver, 0)
+      rx.volumeMl += target
+      syncHeadspace(receiver)
+    }
+    syncHeadspace(from)
+    return { fromAqueous: false, collectedMl: target, distillate: distilled, vaporAt: totalMmol > 0 ? weightedBp / totalMmol : from.chem.temperatureC }
+  }
   const target = Math.min(volumeMl, aq.volumeMl)
   let collected = 0
   const distilled: Record<string, number> = {}
@@ -542,6 +678,14 @@ function meshUnder(state: WorldState, vessel: WorldVessel): boolean {
       queue.push(otherId)
     }
   }
+  // Spatial fallback: mesh strictly positioned between heat source and vessel above it.
+  const source = heatSourceVessel(state, vessel)
+  if (source && source.y > vessel.y + 10) {
+    for (const other of state.vessels) {
+      if (other.key !== 'mesh') continue
+      if (Math.abs(other.x - vessel.x) <= 90 && other.y > vessel.y && other.y < source.y) return true
+    }
+  }
   return false
 }
 
@@ -558,6 +702,42 @@ function heatSourceVessel(state: WorldState, vessel: WorldVessel): WorldVessel |
     if (other && isHeatSourceKey(other.key)) return other
   }
   return undefined
+}
+
+function vesselsAboveHeatSource(state: WorldState, source: WorldVessel): WorldVessel[] {
+  const result = new Set<WorldVessel>()
+  // 1. Direct mount edges (and one hop through tripod/mesh/ring).
+  const queue: number[] = [source.id]
+  const seen = new Set<number>([source.id])
+  while (queue.length) {
+    const current = queue.shift()!
+    for (const edge of state.graph.edges) {
+      if (edge.kind !== 'mount') continue
+      const otherId = edge.from.vesselId === current ? edge.to.vesselId : edge.to.vesselId === current ? edge.from.vesselId : undefined
+      if (otherId === undefined || seen.has(otherId)) continue
+      seen.add(otherId)
+      const other = state.vessels.find((v) => v.id === otherId)
+      if (!other) continue
+      const spec = getApparatus(other.key)
+      if (spec?.heatable || spec?.vessel) result.add(other)
+      if (spec?.supports) queue.push(otherId)
+    }
+  }
+  // 2. Existing explicit sourceId links.
+  for (const other of state.vessels) {
+    if (other.id !== source.id && other.heat?.sourceId === source.id) result.add(other)
+  }
+  // 3. Spatial position directly above the heat source (within horizontal tolerance).
+  for (const other of state.vessels) {
+    if (other.id === source.id) continue
+    const spec = getApparatus(other.key)
+    if (!spec?.heatable && !spec?.vessel) continue
+    if (isHeatSourceKey(other.key)) continue
+    if (Math.abs(other.x - source.x) <= 90 && other.y < source.y && source.y - other.y <= 320) {
+      result.add(other)
+    }
+  }
+  return [...result]
 }
 
 function findPaperOnFunnel(state: WorldState, funnel: WorldVessel): WorldVessel | undefined {
@@ -588,8 +768,22 @@ function crackVessel(vessel: WorldVessel, reason: CrackReason, state: WorldState
 
 const DRY_BURN_EXEMPT = new Set(['crucible', 'evap', 'combust'])
 
+/** Upright check using unified degree convention (0° = upright, ±180° = inverted). */
 export function isMouthUp(vessel: WorldVessel): boolean {
-  return Math.abs(vessel.angle) < Math.PI / 4
+  return Math.abs(normalizeAngleDeg(vessel.angle)) < 45
+}
+
+function effectiveHeatCapacityJK(vessel: WorldVessel): number {
+  const spec = getApparatus(vessel.key)
+  // Borosilicate glass/ceramic specific heat (~0.84 J/gK) + fluid/solid heat capacity (continuous, no step jump!).
+  let c = Math.max(12, (spec?.tareMassG ?? 20) * 0.84)
+  if (vessel.chem.aqueous) c += Math.max(0, vessel.chem.aqueous.volumeMl) * (vessel.chem.aqueous.density || 1) * 4.18
+  if (vessel.chem.organic) c += Math.max(0, vessel.chem.organic.volumeMl) * (vessel.chem.organic.density || 0.9) * 2.0
+  for (const s of vessel.chem.solids) {
+    const mm = getSpecies(s.speciesId)?.molarMass ?? 50
+    c += (s.mmol / 1000) * mm * 0.8
+  }
+  return Math.max(12, c)
 }
 
 function thermalStep(state: WorldState, vessel: WorldVessel, dtSeconds: number, events: SimEvent[], ambientC = 25): void {
@@ -600,18 +794,71 @@ function thermalStep(state: WorldState, vessel: WorldVessel, dtSeconds: number, 
   const active = !!heat?.active && !flagBool(vessel, 'cracked')
   const spec = getApparatus(vessel.key)
   let changed = false
+  if (vessel.chem.solids.some((s) => HYDRATE_RE.test(s.speciesId) || /结晶水/.test(s.speciesId))) {
+    flags(vessel).hadHydrate = true
+  }
   if (active) {
-    const targetC = heat?.targetC ?? sourceSpec?.heatSource?.maxC ?? source?.heat?.targetC ?? 100
-    const k = sourceKey === 'hotplate' ? 0.35 : sourceKey === 'bath' ? 0.6 : sourceKey === 'burner' ? 1.4 : 1.2
-    if (vessel.chem.temperatureC < targetC) {
-      const next = Math.min(targetC, vessel.chem.temperatureC + (targetC - vessel.chem.temperatureC) * (1 - Math.exp(-k * dtSeconds)))
+    const targetC = heat?.targetC ?? sourceSpec?.heatSource?.maxC ?? source?.heat?.targetC ?? 800
+    const powerW = heat?.powerW ?? sourceSpec?.heatSource?.powerW ?? 300
+    const nSub = Math.min(40, Math.max(1, Math.ceil(dtSeconds / 0.25)))
+    const subDt = dtSeconds / nSub
+    for (let sub = 0; sub < nSub; sub++) {
+      const cap = effectiveHeatCapacityJK(vessel)
+      // Realistic convection/radiation loss to room air (~0.2 W/K, ~15 W at 100 °C).
+      const lossW = Math.max(0, vessel.chem.temperatureC - ambientC) * 0.2
+      const liqVol = liquidVolume(vessel)
+      const hasLiq = liqVol > 0.01
+      const bp = hasLiq ? (vessel.chem.aqueous ? bubblePointC(vessel) : boilingPointOf(vessel.chem)) : Infinity
+      const effectiveTarget = hasLiq ? Math.min(targetC, bp) : targetC
+      if (vessel.chem.temperatureC < effectiveTarget) {
+        const usableW = Math.max(0, powerW - lossW)
+        const dT = (usableW * subDt) / cap
+        if (dT > 0) {
+          vessel.chem.temperatureC = Math.min(effectiveTarget, vessel.chem.temperatureC + dT)
+          changed = true
+        }
+      }
+      // Boil/evaporate at boiling point using latent heat & real vaporized moles (H2O:g etc.).
+      if (hasLiq && vessel.chem.temperatureC >= bp - 0.15) {
+        vessel.chem.temperatureC = Math.min(vessel.chem.temperatureC, bp)
+        const evapEvents: SimEvent[] = []
+        const energyJ = Math.max(0, powerW - lossW * 0.5) * subDt
+        const evaporated = evaporate(vessel.chem, energyJ, vessel.chem.temperatureC, evapEvents, state.timeMs)
+        if (evaporated > 0) {
+          syncHeadspace(vessel)
+          // Convert any dry residues generated when aqueous dries out into solids as well for visibility/reactions.
+          if (!vessel.chem.aqueous && vessel.chem.dryResidue?.length) {
+            for (const r of vessel.chem.dryResidue) {
+              const ex = vessel.chem.solids.find((s) => s.speciesId === r.speciesId && !s.coatingOn)
+              if (ex) ex.mmol = Math.max(ex.mmol, r.mmol)
+              else vessel.chem.solids.push({ ...r })
+            }
+          }
+        }
+        // Only emit boil notice periodically to avoid event storms.
+        const boilBucket = Math.floor(state.timeMs / 1000)
+        if (flagNumber(vessel, 'boilEventBucket', -1) !== boilBucket) {
+          for (const ev of evapEvents) {
+            if (ev.type === 'phase-boil') flags(vessel).boilEventBucket = boilBucket
+            events.push({ ...ev, vesselId: vessel.id })
+          }
+        }
+      }
+    }
+    vessel.chem.temperatureC = Math.max(-273.15, Math.min(3500, vessel.chem.temperatureC))
+  } else if (vessel.chem.temperatureC > ambientC + 0.01) {
+    // Realistic Newton cooling from thermo.ts (slow enough for calorimetry!).
+    const rate = coolingRate(vessel.chem, ambientC)
+    const next = Math.max(ambientC, vessel.chem.temperatureC - rate * dtSeconds)
+    if (next < vessel.chem.temperatureC) {
       vessel.chem.temperatureC = next
       changed = true
     }
-  } else if (vessel.chem.temperatureC > ambientC + 0.01) {
-    const next = vessel.chem.temperatureC + (ambientC - vessel.chem.temperatureC) * (1 - Math.exp(-0.35 * dtSeconds))
-    vessel.chem.temperatureC = Math.max(ambientC, next)
-    changed = true
+    if (vessel.chem.aqueous && vessel.chem.aqueous.volumeMl > 0) {
+      const crystEvents: SimEvent[] = []
+      crystallizeExcess(vessel.chem, vessel.chem.temperatureC, crystEvents, state.timeMs)
+      for (const ev of crystEvents) events.push({ ...ev, vesselId: vessel.id })
+    }
   }
   if (changed) {
     const bucket = Math.floor(vessel.chem.temperatureC / 10)
@@ -630,30 +877,28 @@ function thermalStep(state: WorldState, vessel: WorldVessel, dtSeconds: number, 
       flags(vessel).noMeshHeatS = exposure
       if (exposure >= 4) crackVessel(vessel, 'no-mesh', state, events, `${vessel.name} 未垫陶土网直接加热，受热不均炸裂`)
     }
-    // 2. Test tube with water/hydrate heated mouth-up: reflux condensate cracks it.
-    const hydrate = vessel.chem.solids.some((s) => HYDRATE_RE.test(s.speciesId) || /结晶水/.test(s.speciesId))
-    const hasWaterForReflux = waterMmol(vessel) > 1e-3 || (vessel.chem.gasMmol['H2O:g'] ?? 0) > 1e-6
-    if (vessel.key === 'tube' && isMouthUp(vessel) && vessel.chem.temperatureC >= 98 && (hydrate || hasWaterForReflux)) {
+    // 2. Test tube heating: ONLY crack upright mouth-up when heating solids / hydrates (NOT boiling liquid solutions!).
+    const liqNow = liquidVolume(vessel)
+    const hydrate = flagBool(vessel, 'hadHydrate') || vessel.chem.solids.some((s) => HYDRATE_RE.test(s.speciesId) || /结晶水/.test(s.speciesId))
+    const heatingSolidWithCondensate = (hydrate && liqNow <= 0.5) || (vessel.chem.solids.length > 0 && liqNow <= 0.1 && (vessel.chem.gasMmol['H2O:g'] ?? 0) > 1e-6)
+    if (vessel.key === 'tube' && isMouthUp(vessel) && vessel.chem.temperatureC >= 98 && heatingSolidWithCondensate) {
       const exposure = flagNumber(vessel, 'refluxS') + dtSeconds
       flags(vessel).refluxS = exposure
-      if (exposure >= 0.5) crackVessel(vessel, 'reflux-condensation', state, events, `${vessel.name} 管口向上加热，冷凝水回流使试管炸裂`)
+      if (exposure >= 0.5) crackVessel(vessel, 'reflux-condensation', state, events, `${vessel.name} 管口向上加热固体/结晶水合物，冷凝水回流使试管炸裂`)
     }
-    // Boiling pushes solvent vapour out of open vessels; this can empty the vessel (dry-boil).
-    const liquidForEvap = liquidVolume(vessel)
-    if (liquidForEvap > 0 && vessel.chem.aqueous && vessel.chem.aqueous.volumeMl > 0) {
-      const bubbleEvap = bubblePointC(vessel)
-      if (vessel.chem.temperatureC >= bubbleEvap - 0.5) {
-        const aqEvap = vessel.chem.aqueous
-        const evap = Math.min(aqEvap.volumeMl, 0.6 * dtSeconds)
-        aqEvap.volumeMl = Math.max(0, aqEvap.volumeMl - evap)
-        if (aqEvap.volumeMl <= 1e-9 && Object.keys(aqEvap.species).length === 0 && vessel.chem.aqueous === aqEvap) delete vessel.chem.aqueous
-        else syncHeadspace(vessel)
+    // Test tube boiling aqueous liquid > 1/3 capacity: warn and mildly splash instead of shattering.
+    if (vessel.key === 'tube' && liqNow > vessel.capMl / 3 && vessel.chem.temperatureC >= 98 && !flagBool(vessel, 'tubeSplashWarned')) {
+      flags(vessel).tubeSplashWarned = true
+      if (vessel.chem.aqueous) {
+        vessel.chem.aqueous.volumeMl *= 0.92
+        syncHeadspace(vessel)
       }
+      events.push({ type: 'spill', atMs: state.timeMs, vesselId: vessel.id, severity: 'warning', message: `${vessel.name} 液体超过容积1/3，沸腾时发生轻微喷溅`, data: { tubeOverThird: true } })
     }
     // 3. Bumping: round/distillation flask boiling without boiling chips.
     const liquid = liquidVolume(vessel)
     if ((vessel.key === 'round' || vessel.key === 'distill') && liquid > 0.01) {
-      const bubble = bubblePointC(vessel)
+      const bubble = vessel.chem.aqueous ? bubblePointC(vessel) : boilingPointOf(vessel.chem)
       const chips = flagBool(vessel, 'boilingChips') || vessel.chem.solids.some((s) => BOILING_CHIPS.has(s.speciesId))
       if (vessel.chem.temperatureC >= bubble - 0.5) {
         if (!flagBool(vessel, 'boiled')) {
@@ -833,7 +1078,15 @@ function requireVessel(state: WorldState, id: unknown, label = '容器'): WorldV
 function addComplianceRecords(state: WorldState, records: ComplianceRecord[], events: SimEvent[]): void {
   if (!records.length) return
   state.compliance.push(...records)
-  if (state.compliance.length > 1000) state.compliance.splice(0, state.compliance.length - 1000)
+  while (state.compliance.length > 1000) {
+    const infoIdx = state.compliance.findIndex((r) => r.severity === 'info')
+    if (infoIdx >= 0) state.compliance.splice(infoIdx, 1)
+    else {
+      const warnIdx = state.compliance.findIndex((r) => r.severity === 'warning')
+      if (warnIdx >= 0) state.compliance.splice(warnIdx, 1)
+      else state.compliance.shift()
+    }
+  }
   for (const record of records) {
     events.push({ type: 'compliance-violation', atMs: record.atMs, vesselId: record.vesselId, severity: record.severity, message: `${record.title}：${record.detail}`, data: { code: record.code, penalty: record.penalty } })
   }
@@ -848,7 +1101,10 @@ function addSpeciesCommand(state: WorldState, cmd: Extract<Command, { type: 'add
   if (mmol === undefined && cmd.concentrationM !== undefined && cmd.volumeMl !== undefined) mmol = cmd.concentrationM * cmd.volumeMl
   const spec = classifySpecies(speciesId)
   if (speciesId === 'H2O' && mmol === undefined && cmd.volumeMl !== undefined) mmol = cmd.volumeMl / 0.018
-  if (mmol === undefined && cmd.volumeMl !== undefined && spec === 'org') mmol = (cmd.volumeMl * 1.6) / Math.max(1, speciesMolarMass(speciesId)) * 1000 * 0.1
+  if (mmol === undefined && cmd.volumeMl !== undefined && spec === 'org') {
+    const rho = organicDensityOf(speciesId)
+    mmol = (cmd.volumeMl * rho) / Math.max(1, speciesMolarMass(speciesId)) * 1000
+  }
   if (mmol === undefined) throw new Error('缺少物质的量或浓度/体积')
   if (!Number.isFinite(mmol) || mmol < 0) throw new Error('物质的量无效')
   if (speciesId === 'boilingChips') {
@@ -856,48 +1112,84 @@ function addSpeciesCommand(state: WorldState, cmd: Extract<Command, { type: 'add
     events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `向${vessel.name}加入沸石/碎瓷片，防止暴沸` })
     return
   }
+  // Track pre-existing composition so dilution heat applies ONLY to the newly added amount.
+  const preAqVol = vessel.chem.aqueous?.volumeMl ?? 0
+  const preConcH2SO4 = vessel.chem.aqueous?.species['H2SO4:conc'] ?? 0
+  const preDilH2SO4 = vessel.chem.aqueous?.species.H2SO4 ?? 0
+  // Enforce vessel capacity for liquid additions (emit spill if overflowing).
+  let effectiveVolMl = cmd.volumeMl
+  if (effectiveVolMl !== undefined && effectiveVolMl > 0 && vessel.capMl > 0 && (spec === 'water' || spec === 'aq' || spec === 'org')) {
+    const freeMl = Math.max(0, vessel.capMl - liquidVolume(vessel))
+    if (effectiveVolMl > freeMl + 1e-6) {
+      const spilled = effectiveVolMl - freeMl
+      if (cmd.mmol === undefined && cmd.concentrationM !== undefined) mmol = cmd.concentrationM * freeMl
+      else if (cmd.mmol === undefined && speciesId === 'H2O') mmol = freeMl / 0.018
+      else if (effectiveVolMl > 0) mmol = mmol * (freeMl / effectiveVolMl)
+      effectiveVolMl = freeMl
+      events.push({
+        type: 'spill', atMs: state.timeMs, vesselId: vessel.id, severity: 'warning',
+        message: `${vessel.name} 已满（${vessel.capMl} mL），溢出 ${spilled.toFixed(1)} mL`,
+        data: { overflow: true, spilledMl: spilled },
+      })
+    }
+  }
   let addedMmol = 0
   if (spec === 'water') {
-    if (cmd.volumeMl !== undefined) {
-      ensureAqueous(vessel, cmd.volumeMl)
+    if (effectiveVolMl !== undefined) {
+      ensureAqueous(vessel, effectiveVolMl)
       syncHeadspace(vessel)
-      addedMmol = cmd.volumeMl / 0.018
+      addedMmol = effectiveVolMl / 0.018
     } else {
       addedMmol = addSpeciesMmol(vessel, 'H2O', mmol)
     }
   } else if (spec === 'org') {
-    const organic = ensureOrganic(vessel, 0)
-    if (cmd.volumeMl !== undefined) organic.volumeMl += cmd.volumeMl
+    const organic = ensureOrganic(vessel, 0, speciesId)
+    if (effectiveVolMl !== undefined) {
+      const rho = organicDensityOf(speciesId)
+      const oldVol = organic.volumeMl
+      organic.volumeMl += effectiveVolMl
+      if (organic.volumeMl > 0) {
+        organic.density = oldVol > 1e-9 ? (oldVol * organic.density + effectiveVolMl * rho) / organic.volumeMl : rho
+      }
+    }
     if (cmd.mmol !== undefined || cmd.concentrationM !== undefined) {
       const amount = mmol
       if (amount > 0) organic.species[speciesId] = (organic.species[speciesId] ?? 0) + amount
-    } else if (cmd.volumeMl !== undefined) {
-      organic.species[speciesId] = (organic.species[speciesId] ?? 0) + (cmd.volumeMl * (organic.density || 1.6) / Math.max(1, speciesMolarMass(speciesId))) * 1000
+    } else if (effectiveVolMl !== undefined) {
+      const rho = organicDensityOf(speciesId)
+      organic.species[speciesId] = (organic.species[speciesId] ?? 0) + (effectiveVolMl * rho / Math.max(1, speciesMolarMass(speciesId))) * 1000
     }
     addedMmol = mmol
     syncHeadspace(vessel)
   } else if (spec === 'aq') {
-    if (cmd.volumeMl !== undefined) {
-      ensureAqueous(vessel, cmd.volumeMl)
+    if (effectiveVolMl !== undefined) {
+      ensureAqueous(vessel, effectiveVolMl)
       syncHeadspace(vessel)
     }
     addedMmol = addSpeciesMmol(vessel, speciesId, mmol, 'aq')
   } else {
     addedMmol = addSpeciesMmol(vessel, speciesId, mmol)
   }
-  // Heat of dilution when concentrated sulfuric acid meets water.
-  const aq = vessel.chem.aqueous
-  if (aq) {
-    const concAcid = aq.species['H2SO4:conc'] ?? 0
-    const diluteAcid = aq.species.H2SO4 ?? 0
-    if (concAcid > 1e-6 && aq.volumeMl > 0) {
-      vessel.chem.temperatureC = Math.min(140, vessel.chem.temperatureC + Math.max(1, Math.min(55, (12 * concAcid) / Math.max(1, aq.volumeMl * 3))))
-    } else if (diluteAcid > 1e-6 && aq.volumeMl > 0) {
-      vessel.chem.temperatureC = Math.min(100, vessel.chem.temperatureC + Math.min(30, (4 * diluteAcid) / Math.max(1, aq.volumeMl * 3)))
-    }
+  // Realistic dilution enthalpy: ONLY for the newly added acid or newly added water meeting conc. acid.
+  if (spec === 'aq' && (speciesId === 'H2SO4:conc' || speciesId === 'HCl:conc' || speciesId === 'HNO3:conc') && preAqVol > 0 && addedMmol > 0) {
+    const dil = mixDilution(vessel.chem, speciesId, addedMmol, preAqVol / 0.018, { waterIntoAcid: false, timeMs: state.timeMs })
+    for (const ev of dil.events) events.push({ ...ev, vesselId: vessel.id })
+  } else if (spec === 'water' && addedMmol > 0 && (preConcH2SO4 > 1e-6 || preDilH2SO4 > 1e-6)) {
+    const acidId = preConcH2SO4 > 1e-6 ? 'H2SO4:conc' : 'H2SO4'
+    const acidMmol = preConcH2SO4 > 1e-6 ? preConcH2SO4 : preDilH2SO4
+    const dil = mixDilution(vessel.chem, acidId, acidMmol, addedMmol, { waterIntoAcid: acidId === 'H2SO4:conc', timeMs: state.timeMs })
+    for (const ev of dil.events) events.push({ ...ev, vesselId: vessel.id })
   }
+  vessel.chem.temperatureC = Math.max(-273.15, Math.min(3500, vessel.chem.temperatureC))
   events.push({ type: 'flow', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `向${vessel.name}加入 ${mmol.toFixed(2)} mmol ${speciesId}${Math.abs(addedMmol - mmol) > 0.01 ? `（实际 ${addedMmol.toFixed(2)} mmol）` : ''}`, amountMmol: mmol, data: { add: true, species: speciesId } })
   runChemistry(state, vessel, 0.15, events)
+}
+
+function mixTemperatures(target: WorldVessel, addedCapJK: number, addedTempC: number): void {
+  if (addedCapJK <= 0) return
+  const targetCap = Math.max(10, heatCapacityJK(target.chem))
+  const mixed = (targetCap * target.chem.temperatureC + addedCapJK * addedTempC) / (targetCap + addedCapJK)
+  target.chem.temperatureC = Math.max(-273.15, Math.min(3500, mixed))
 }
 
 function transferLiquid(source: WorldVessel, target: WorldVessel, volumeMl: number, prefer: 'aqueous' | 'organic' = 'aqueous'): number {
@@ -905,11 +1197,14 @@ function transferLiquid(source: WorldVessel, target: WorldVessel, volumeMl: numb
   if (!phase || phase.volumeMl <= 0) return 0
   const take = Math.min(volumeMl, phase.volumeMl)
   if (take <= 1e-12) return 0
-  const fraction = take / phase.volumeMl
   const targetPhase = phase.solvent === 'organic' ? ensureOrganic(target, 0) : ensureAqueous(target, 0)
   const free = Math.max(0, target.capMl - liquidVolume(target))
   const actualTake = Math.min(take, free)
+  if (actualTake <= 1e-12) return 0
   const actualFraction = phase.volumeMl > 0 ? actualTake / phase.volumeMl : 0
+  // Compute heat capacity of the transferred slug before mutating volumes.
+  const addedCapJK = actualTake * (phase.density || 1) * (phase.solvent === 'organic' ? 2.0 : 4.18)
+  const sourceTemp = source.chem.temperatureC
   const movedSpecies: Record<string, number> = {}
   for (const [id, mmol] of Object.entries(phase.species)) {
     const moved = mmol * actualFraction
@@ -919,9 +1214,43 @@ function transferLiquid(source: WorldVessel, target: WorldVessel, volumeMl: numb
     else phase.species[id] = next
     if (moved > 0) targetPhase.species[id] = (targetPhase.species[id] ?? 0) + moved
   }
+  // Update target organic density by volume-weighted average.
+  if (phase.solvent === 'organic') {
+    const oldVol = targetPhase.volumeMl
+    targetPhase.density = oldVol > 1e-9
+      ? (oldVol * targetPhase.density + actualTake * phase.density) / (oldVol + actualTake)
+      : phase.density
+  }
+  // Transfer indicators proportionally with aqueous liquid.
+  if (phase.solvent === 'water') {
+    for (const [indId, amount] of Object.entries(source.chem.indicators)) {
+      const moved = amount * actualFraction
+      if (moved > 1e-9) {
+        target.chem.indicators[indId] = (target.chem.indicators[indId] ?? 0) + moved
+        const left = amount - moved
+        if (left <= 1e-9) delete source.chem.indicators[indId]
+        else source.chem.indicators[indId] = left
+      }
+    }
+  }
+  // Transfer suspended (non-coating) solids proportionally when pouring.
+  const remainingSolids: typeof source.chem.solids = []
+  for (const solid of source.chem.solids) {
+    if (solid.coatingOn) { remainingSolids.push(solid); continue }
+    const moved = solid.mmol * actualFraction
+    if (moved > 1e-9) {
+      const ex = target.chem.solids.find((s) => s.speciesId === solid.speciesId && !s.coatingOn)
+      if (ex) ex.mmol += moved
+      else target.chem.solids.push({ ...solid, mmol: moved, settlingProgress: 0 })
+    }
+    const left = solid.mmol - moved
+    if (left > 1e-9) remainingSolids.push({ ...solid, mmol: left })
+  }
+  source.chem.solids = remainingSolids
   phase.volumeMl = Math.max(0, phase.volumeMl - actualTake)
   targetPhase.volumeMl += actualTake
-  void fraction
+  // Mix temperatures by heat capacity.
+  mixTemperatures(target, addedCapJK, sourceTemp)
   syncHeadspace(source)
   syncHeadspace(target)
   return actualTake
@@ -958,23 +1287,55 @@ function pourCommand(state: WorldState, cmd: Extract<Command, { type: 'pour' }>,
   }
   if (flagBool(target, 'cracked')) throw new Error(`${target.name} 已破损，无法接收液体`)
   if (source.chem.aqueous || source.chem.organic) {
+    // Record pre-pour species so dilution enthalpy applies ONLY to the newly poured acid/water.
+    const srcAq = source.chem.aqueous
+    const srcVolBefore = srcAq?.volumeMl ?? 0
+    const srcConcAcidBefore = srcAq?.species['H2SO4:conc'] ?? 0
+    const srcDilAcidBefore = srcAq?.species.H2SO4 ?? 0
+    const tgtAqVolBefore = target.chem.aqueous?.volumeMl ?? 0
+    const tgtConcAcidBefore = target.chem.aqueous?.species['H2SO4:conc'] ?? 0
     const moved = transferLiquid(source, target, cmd.volumeMl)
     if (moved <= 1e-9) throw new Error(`${source.name} 中没有可倾倒的液体，或${target.name}容量不足`)
-    // If target is a volumetric flask, it should not exceed its mark/capacity.
     if (liquidVolume(target) > target.capMl + 1e-6) throw new Error(`${target.name} 容量不足`)
-    // Dilution heat on mixing.
-    const aq = target.chem.aqueous
-    if (aq) {
-      const concAcid = aq.species['H2SO4:conc'] ?? 0
-      const diluteAcid = aq.species.H2SO4 ?? 0
-      if (concAcid > 1e-6) target.chem.temperatureC = Math.min(140, target.chem.temperatureC + Math.max(1, Math.min(55, (12 * concAcid) / Math.max(1, aq.volumeMl * 3))))
-      else if (diluteAcid > 1e-6) target.chem.temperatureC = Math.min(100, target.chem.temperatureC + Math.min(30, (4 * diluteAcid) / Math.max(1, aq.volumeMl * 3)))
+    const pouredFraction = srcVolBefore > 0 ? Math.min(1, moved / srcVolBefore) : 0
+    const movedConcAcid = srcConcAcidBefore * pouredFraction
+    const movedDilAcid = srcDilAcidBefore * pouredFraction
+    if (movedConcAcid > 1e-6 && tgtAqVolBefore > 0) {
+      const dil = mixDilution(target.chem, 'H2SO4:conc', movedConcAcid, tgtAqVolBefore / 0.018, { waterIntoAcid: false, timeMs: state.timeMs })
+      for (const ev of dil.events) events.push({ ...ev, vesselId: target.id })
+    } else if (movedDilAcid > 1e-6 && tgtAqVolBefore > 0) {
+      const dil = mixDilution(target.chem, 'H2SO4', movedDilAcid, tgtAqVolBefore / 0.018, { waterIntoAcid: false, timeMs: state.timeMs })
+      for (const ev of dil.events) events.push({ ...ev, vesselId: target.id })
+    } else if (tgtConcAcidBefore > 1e-6 && srcConcAcidBefore <= 1e-6 && moved > 0) {
+      const dil = mixDilution(target.chem, 'H2SO4:conc', tgtConcAcidBefore, moved / 0.018, { waterIntoAcid: true, timeMs: state.timeMs })
+      for (const ev of dil.events) events.push({ ...ev, vesselId: target.id })
     }
     events.push({ type: 'flow', atMs: state.timeMs, vesselId: source.id, targetVesselId: target.id, severity: 'info', message: `${source.name} → ${target.name}：${cmd.mode === 'transfer' ? '移取' : '倾倒'} ${moved.toFixed(2)} mL`, data: { volumeMl: moved } })
     runChemistry(state, target, 0.15, events)
     if (source.chem.aqueous && source.chem.aqueous.volumeMl <= 1e-9 && Object.keys(source.chem.aqueous.species).length === 0) delete source.chem.aqueous
+  } else if (source.chem.solids.length > 0) {
+    // Allow pouring dry solids (powders/crystals/granules) e.g. from mortar, wide bottle, spoon, watchGlass.
+    const movedSolids: Array<{ speciesId: string; mmol: number }> = []
+    const fraction = cmd.volumeMl > 0 ? Math.min(1, Math.max(0.1, cmd.volumeMl / 10)) : 1
+    const kept: typeof source.chem.solids = []
+    for (const solid of source.chem.solids) {
+      if (solid.coatingOn) { kept.push(solid); continue }
+      const take = solid.mmol * fraction
+      if (take > 1e-9) {
+        const ex = target.chem.solids.find((s) => s.speciesId === solid.speciesId && !s.coatingOn)
+        if (ex) ex.mmol += take
+        else target.chem.solids.push({ ...solid, mmol: take, settlingProgress: 0 })
+        movedSolids.push({ speciesId: solid.speciesId, mmol: take })
+      }
+      const left = solid.mmol - take
+      if (left > 1e-9) kept.push({ ...solid, mmol: left })
+    }
+    source.chem.solids = kept
+    if (!movedSolids.length) throw new Error(`${source.name} 中没有可倾倒的固体`)
+    events.push({ type: 'flow', atMs: state.timeMs, vesselId: source.id, targetVesselId: target.id, severity: 'info', message: `${source.name} → ${target.name}：倾倒固体 ${movedSolids.map((s) => `${s.speciesId} ${s.mmol.toFixed(2)} mmol`).join('、')}`, data: { solids: movedSolids } })
+    runChemistry(state, target, 0.15, events)
   } else {
-    throw new Error(`${source.name} 中没有液体`)
+    throw new Error(`${source.name} 中没有液体或固体`)
   }
 }
 
@@ -1000,6 +1361,7 @@ function setStopcockRate(state: WorldState, vessel: WorldVessel, dtSeconds: numb
     transferLiquid(vessel, target, take, sourcePhase.solvent === 'organic' ? 'organic' : 'aqueous')
     flags(vessel).titratedMl = flagNumber(vessel, 'titratedMl') + take
     events.push({ type: 'flow', atMs: state.timeMs, vesselId: vessel.id, targetVesselId: target.id, amountMmol: take, message: `${vessel.name} → ${target.name}：半滴（${take.toFixed(3)} mL）`, data: { stopcock: true, state: stopcock, volumeMl: take } })
+    runChemistry(state, target, dtSeconds, events)
     return
   }
   const take = Math.min(requested, sourcePhase.volumeMl, Math.max(0, target.capMl - liquidVolume(target)))
@@ -1121,19 +1483,34 @@ export function applyCommand(stateInput: WorldState, command: Command, meta: App
       if (isHeatSourceKey(vessel.key)) {
         // Target is the heat source itself (lamp/burner/hotplate/bath).
         vessel.on = command.active
-        if (vessel.heat) vessel.heat.active = command.active
-        for (const other of state.vessels) {
-          if (other.heat?.sourceId === vessel.id) {
-            other.heat.active = command.active
-            if (command.powerW !== undefined) other.heat.powerW = command.powerW
-            if (command.targetC !== undefined) other.heat.targetC = command.targetC
-            if (command.hasMesh !== undefined) other.heat.hasMesh = command.hasMesh
+        const sourceSpec = getApparatus(vessel.key)
+        vessel.heat = {
+          ...(vessel.heat ?? { active: command.active }),
+          active: command.active,
+          sourceKey: vessel.key,
+          sourceId: vessel.id,
+          powerW: command.powerW ?? vessel.heat?.powerW ?? sourceSpec?.heatSource?.powerW,
+          targetC: command.targetC ?? vessel.heat?.targetC ?? (vessel.key === 'hotplate' ? 150 : vessel.key === 'bath' ? 90 : sourceSpec?.heatSource?.maxC),
+        }
+        for (const other of vesselsAboveHeatSource(state, vessel)) {
+          if (flagBool(other, 'cracked')) continue
+          const prev = other.heat
+          other.heat = {
+            active: command.active,
+            sourceKey: vessel.key,
+            sourceId: vessel.id,
+            powerW: command.powerW ?? prev?.powerW ?? sourceSpec?.heatSource?.powerW,
+            targetC: command.targetC ?? prev?.targetC ?? (vessel.key === 'hotplate' ? 150 : vessel.key === 'bath' ? 90 : sourceSpec?.heatSource?.maxC),
+            hasMesh: command.hasMesh ?? prev?.hasMesh ?? meshUnder(state, other),
+            elapsedS: command.active ? 0 : prev?.elapsedS ?? 0,
+          }
+          if (command.targetC !== undefined && !sourceSpec?.heatSource?.adjustable && sourceSpec?.heatSource) {
+            other.heat.targetC = Math.min(other.heat.targetC ?? 800, sourceSpec.heatSource.maxC)
           }
         }
       } else {
         const source = heatSourceVessel(state, vessel)
         if (command.active && !source && !vessel.heat?.sourceKey && command.powerW === undefined) {
-          // Allow a bare power value to act as a built-in hotplate; otherwise require an attached source.
           throw new Error('请先将热源（酒精灯/电热板等）放置在容器下方')
         }
         const sourceSpec = source ? getApparatus(source.key) : undefined
@@ -1147,7 +1524,10 @@ export function applyCommand(stateInput: WorldState, command: Command, meta: App
           hasMesh: command.hasMesh ?? previous?.hasMesh ?? meshUnder(state, vessel),
           elapsedS: command.active ? 0 : previous?.elapsedS ?? 0,
         }
-        if (source) source.on = command.active
+        if (source) {
+          source.on = command.active
+          if (source.heat) source.heat.active = command.active
+        }
         if (command.targetC !== undefined && !sourceSpec?.heatSource?.adjustable && sourceSpec?.heatSource) {
           vessel.heat.targetC = Math.min(vessel.heat.targetC ?? 800, sourceSpec.heatSource.maxC)
         }
@@ -1255,8 +1635,10 @@ export function applyCommand(stateInput: WorldState, command: Command, meta: App
         vessel.chem.organic.species[orgId] = (vessel.chem.organic.species[orgId] ?? 0) + targetO
         extracted += targetO - inO
       }
+      const orgDense = (vessel.chem.organic.density || 0.9) > (vessel.chem.aqueous.density || 1)
+      const layerMsg = orgDense ? '下层为有机相、上层为水相' : '下层为水相、上层为有机相'
       events.push({ type: 'extraction', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `${vessel.name}：振荡萃取，溶质按分配系数进入有机层`, data: { extractedMmol: extracted } })
-      events.push({ type: 'phase-split', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `${vessel.name}：静置分层，下层为水相、上层为有机相`, data: { aqueousMl: vA, organicMl: vO } })
+      events.push({ type: 'phase-split', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `${vessel.name}：静置分层，${layerMsg}`, data: { aqueousMl: vA, organicMl: vO, organicOnTop: !orgDense, organicDensity: vessel.chem.organic.density, aqueousDensity: vessel.chem.aqueous.density } })
       break
     }
     case 'drain-phase': {
@@ -1380,6 +1762,100 @@ export function applyCommand(stateInput: WorldState, command: Command, meta: App
       events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `${vessel.name}：点燃` })
       break
     }
+    case 'stir': {
+      const vessel = requireVessel(state, command.vesselId)
+      const durationMs = Math.max(500, (command.durationS ?? 5) * 1000)
+      flags(vessel).stirUntilMs = state.timeMs + durationMs
+      flags(vessel).stirIntensity = command.intensity ?? 1
+      dissolveSolubleSolids(vessel, Math.max(0.2, Math.min(2, command.durationS ?? 1)), state.timeMs, events)
+      runChemistry(state, vessel, 0.2, events)
+      events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `${vessel.name}：搅拌混合`, data: { stir: true, durationMs } })
+      break
+    }
+    case 'rotate-vessel': {
+      const vessel = requireVessel(state, command.vesselId)
+      if (!Number.isFinite(command.angle)) throw new Error('旋转角度无效')
+      vessel.angle = normalizeAngleDeg(command.angle)
+      events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `${vessel.name}：旋转至 ${vessel.angle.toFixed(0)}°`, data: { angle: vessel.angle } })
+      break
+    }
+    case 'set-electrolysis': {
+      const vessel = requireVessel(state, command.vesselId)
+      flags(vessel).electrolyzing = command.active
+      if (command.voltageV !== undefined) flags(vessel).electrolysisVoltageV = command.voltageV
+      vessel.on = command.active
+      if (command.active) runChemistry(state, vessel, 0.2, events)
+      events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `${vessel.name}：${command.active ? '接通电解电源' : '断开电解电源'}`, data: { electrolyzing: command.active } })
+      break
+    }
+    case 'set-light': {
+      const vessel = requireVessel(state, command.vesselId)
+      flags(vessel).light = command.active
+      if (command.intensity !== undefined) flags(vessel).lightIntensity = command.intensity
+      if (command.active) runChemistry(state, vessel, 0.2, events)
+      events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `${vessel.name}：${command.active ? '开启光照' : '关闭光照'}`, data: { light: command.active } })
+      break
+    }
+    case 'set-gas-valves': {
+      const vessel = requireVessel(state, command.vesselId)
+      const prev = (vessel.legacy?.gasValves as { inlet?: boolean; outlet?: boolean } | undefined) ?? { inlet: true, outlet: true }
+      const next = {
+        inlet: command.inlet ?? prev.inlet ?? true,
+        outlet: command.outlet ?? prev.outlet ?? true,
+      }
+      flags(vessel).gasValves = next
+      events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `${vessel.name}：气阀 进=${next.inlet ? '开' : '关'} 出=${next.outlet ? '开' : '关'}`, data: { gasValves: next } })
+      break
+    }
+    case 'rename-vessel': {
+      const vessel = requireVessel(state, command.vesselId)
+      const trimmed = command.name.trim().slice(0, 60)
+      if (!trimmed) throw new Error('器材名称不能为空')
+      vessel.name = trimmed
+      events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: 'info', message: `重命名为 ${trimmed}`, data: { name: trimmed } })
+      break
+    }
+    case 'set-display-flags': {
+      const vessel = requireVessel(state, command.vesselId)
+      if (command.showEquation !== undefined) vessel.showEquation = command.showEquation
+      if (command.showParameters !== undefined) vessel.showParameters = command.showParameters
+      if (command.labels !== undefined) vessel.labels = { ...(vessel.labels ?? {}), ...command.labels }
+      break
+    }
+    case 'place-stopper': {
+      const vessel = requireVessel(state, command.vesselId)
+      const upright = command.upright === true || command.onTable === true || command.placement === 'upright' || command.orientation === 'upright'
+      flags(vessel).stopperPlacement = upright ? 'upright' : 'inverted'
+      events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: upright ? 'warning' : 'info', message: `${vessel.name}：瓶塞${upright ? '正放（易污染）' : '倒放'}`, data: { stopperPlacement: upright ? 'upright' : 'inverted' } })
+      break
+    }
+    case 'drip': {
+      const target = requireVessel(state, command.vesselId)
+      if (flagBool(target, 'cracked')) throw new Error(`${target.name} 已破损`)
+      if (command.fromId !== undefined) {
+        const src = requireVessel(state, command.fromId, '滴管')
+        const vol = command.volumeMl ?? 0.5
+        if (src.chem.aqueous || src.chem.organic) {
+          const moved = transferLiquid(src, target, vol)
+          events.push({ type: 'flow', atMs: state.timeMs, vesselId: src.id, targetVesselId: target.id, severity: 'info', message: `${src.name} → ${target.name}：滴加 ${moved.toFixed(2)} mL`, data: { drip: true, volumeMl: moved, touchedWall: !!command.touchedWall } })
+          runChemistry(state, target, 0.15, events)
+        }
+      } else if (command.speciesId) {
+        addSpeciesCommand(state, { type: 'add-species', vesselId: target.id, speciesId: command.speciesId, volumeMl: command.volumeMl ?? 0.5 }, events)
+      } else {
+        events.push({ type: 'notice', atMs: state.timeMs, vesselId: target.id, severity: command.touchedWall ? 'warning' : 'info', message: `${target.name}：滴加操作`, data: { drip: true, touchedWall: !!command.touchedWall } })
+      }
+      break
+    }
+    case 'read-meniscus': {
+      const vessel = requireVessel(state, command.vesselId)
+      const sight = command.sight ?? 'level'
+      const vol = liquidVolume(vessel)
+      const reading = sight === 'upward' || sight === 'up' || sight === '仰视' ? vol * 0.94 : sight === 'downward' || sight === 'down' || sight === '俯视' ? vol * 1.06 : vol
+      flags(vessel).reading = `读数：${reading.toFixed(1)} mL（实际 ${vol.toFixed(1)} mL）`
+      events.push({ type: 'notice', atMs: state.timeMs, vesselId: vessel.id, severity: sight === 'level' || sight === '平视' ? 'info' : 'warning', message: `${vessel.name}：液面读数 ${reading.toFixed(1)} mL`, data: { sight, readingMl: reading, actualMl: vol } })
+      break
+    }
     case 'reset': {
       Object.assign(state, createWorld(state.name))
       events.push({ type: 'notice', atMs: state.timeMs, severity: 'info', message: '实验台已重置' })
@@ -1402,8 +1878,55 @@ function vendorCracked(vessel: WorldVessel): boolean {
 }
 
 function hasIgnitableFuel(vessel: WorldVessel): boolean {
-  const fuel = ['H2', 'CO', 'CH4', 'C2H5OH', 'S', 'C', 'Mg', 'P', 'Na', 'K', 'Fe']
+  const fuel = [
+    'H2', 'CO', 'CH4', 'C2H6', 'C2H4', 'C2H2', 'C6H6', 'C6H14',
+    'CH3OH', 'C2H5OH', 'C6H12O6', 'H2S', 'S', 'C',
+    'Mg', 'Al', 'Al:powder', 'Ca', 'P', 'Na', 'K', 'Fe', 'Cu', 'Zn',
+  ]
   return fuel.some((id) => availableMmol(vessel, id) > 1e-6)
+}
+
+function stepContinuousDistillation(state: WorldState, dtSeconds: number, events: SimEvent[]): void {
+  if (dtSeconds <= 0) return
+  for (const flask of state.vessels) {
+    if ((flask.key !== 'distill' && flask.key !== 'round') || !flask.heat?.active || flagBool(flask, 'cracked')) continue
+    const liq = liquidVolume(flask)
+    if (liq <= 0.05) continue
+    const bp = flask.chem.aqueous ? bubblePointC(flask) : boilingPointOf(flask.chem)
+    if (flask.chem.temperatureC < bp - 1) continue
+    // Find condenser connected from flask via gas-tube.
+    const toCond = state.graph.edges.find(
+      (e) => e.kind === 'gas-tube' && (e.from.vesselId === flask.id || e.to.vesselId === flask.id) &&
+        state.vessels.find((v) => v.id === (e.from.vesselId === flask.id ? e.to.vesselId : e.from.vesselId))?.key === 'condenser',
+    )
+    if (!toCond) continue
+    const condId = toCond.from.vesselId === flask.id ? toCond.to.vesselId : toCond.from.vesselId
+    if (!coolantConnected(state.graph, condId)) continue
+    // Find receiver connected from condenser.
+    const toRecv = state.graph.edges.find(
+      (e) => (e.kind === 'gas-tube' || e.kind === 'liquid-drop') &&
+        ((e.from.vesselId === condId && e.to.vesselId !== flask.id) || (e.to.vesselId === condId && e.from.vesselId !== flask.id)),
+    )
+    if (!toRecv) continue
+    const recvId = toRecv.from.vesselId === condId ? toRecv.to.vesselId : toRecv.from.vesselId
+    const receiver = state.vessels.find((v) => v.id === recvId)
+    if (!receiver || flagBool(receiver, 'cracked')) continue
+    const room = Math.max(0, receiver.capMl - liquidVolume(receiver))
+    if (room <= 0.01) continue
+    const powerW = flask.heat?.powerW ?? 300
+    // Approximate distillate condensation rate (water latent heat ~2260 J/g).
+    const rateMlPerS = Math.min(0.8, powerW / 2260)
+    const cutMl = Math.min(room, liq, rateMlPerS * dtSeconds)
+    if (cutMl <= 1e-4) continue
+    const res = distillCut(flask, cutMl, receiver)
+    if (res.collectedMl > 1e-4) {
+      events.push({
+        type: 'flow', atMs: state.timeMs, vesselId: flask.id, targetVesselId: receiver.id, severity: 'info',
+        message: `持续蒸馏：${flask.name} → ${receiver.name} ${res.collectedMl.toFixed(2)} mL（${res.vaporAt.toFixed(1)} °C）`,
+        data: { distill: true, continuous: true, volumeMl: res.collectedMl, vaporAt: res.vaporAt },
+      })
+    }
+  }
 }
 
 // ---------------- StepWorld ----------------
@@ -1437,6 +1960,8 @@ function simulateStep(stateInput: WorldState, dtMs: number, timeScale: number, e
   }
   // 3. Chemistry.
   for (const vessel of state.vessels) runChemistry(state, vessel, dtSeconds, stepEvents)
+  // 3b. Continuous distillation through cooled condensers.
+  stepContinuousDistillation(state, dtSeconds, stepEvents)
   // 4. Gas network physics.
   state.vessels = stepGasNetwork({ ...state, vessels: state.vessels, graph: state.graph }, dtSeconds, stepEvents).vessels
   // 5. Suck-back detection.
@@ -1627,9 +2152,4 @@ export function applyAndPublish(bus: SimEventBus, state: WorldState, command: Co
   const result = applyCommand(state, command, meta)
   bus.emitAll(result.events)
   return result
-}
-
-/** Evaluate a semantic task against the world (re-export convenience). */
-export function checkWorldTask(task: Parameters<typeof evaluateTask>[0], state: WorldState, history?: Parameters<typeof evaluateTask>[2]): boolean {
-  return evaluateTask(task, state, history)
 }

@@ -145,7 +145,7 @@ export function ConsoleDialog() {
     <Modal
       name="console"
       title="实验档案控制台"
-      subtitle={`v2 归档与本机存储 · 自动保存于 ${formatDateTime(savedAt)}`}
+      subtitle={`本地归档与分享 · 上次自动保存于 ${formatDateTime(savedAt)}`}
       icon={<Database size={18} />}
       size="xl"
     >
@@ -276,7 +276,7 @@ export function ConsoleDialog() {
             </div>
             {archives.length === 0 ? (
               <div className="v2-empty" data-v2-role="archive-empty">
-                暂无归档。点击左侧“保存归档”，即可把当前实验存入本机（zhiwei.v2.archives）。
+                暂无归档。点击左侧“保存归档”，即可把当前实验保存到本机浏览器。
               </div>
             ) : (
               <ul className="v2-archiveList" data-v2-role="archive-list">
@@ -286,7 +286,6 @@ export function ConsoleDialog() {
                       <strong>{meta.name}</strong>
                       <span>
                         {formatDateTime(meta.savedAt)} · 时长 {formatClock(meta.timeMs)} · {meta.vesselCount} 件器材
-                        {meta.taskId ? ' · 课程任务' : ''}
                       </span>
                     </div>
                     <div className="v2-archiveActions">
@@ -301,7 +300,7 @@ export function ConsoleDialog() {
                 ))}
               </ul>
             )}
-            <p className="v2-hint">本机归档最多保留 50 条，存储键为 zhiwei.v2.archives；分享链接仅包含实验场景（不含采样缓存），打开链接后由应用自动载入。</p>
+            <p className="v2-hint">本机归档最多保留 50 条；分享链接仅包含实验场景（不含传感器历史缓存），打开链接后自动载入。</p>
           </section>
         </div>
       </div>

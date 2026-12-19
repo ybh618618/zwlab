@@ -159,7 +159,7 @@ export function migrateV1ToV2(input: unknown, opts: MigrationOptions = {}): Worl
     for (const [speciesId, rawAmount] of Object.entries(mix)) {
       const amount = Number(rawAmount)
       if (!Number.isFinite(amount) || amount <= 0) continue
-      const phase = speciesLegacyPhase(speciesId)
+      const phase = speciesLegacyPhase(speciesId) ?? (['CCl4', 'CHCl3', 'CH2Cl2', 'C6H6', 'C7H8', 'C6H12', 'C6H14', 'CH3COOC2H5', 'CH3COOCH3', 'C2H5OC2H5', 'C2H5Br', 'C6H5Br', 'C6H5NO2', 'Br2:CCl4', 'I2:CCl4'].includes(speciesId) ? 'l' : undefined)
       if (phase === 'g') {
         gasMmol[speciesId] = (gasMmol[speciesId] ?? 0) + amount
       } else if (phase === 's') {
@@ -176,8 +176,19 @@ export function migrateV1ToV2(input: unknown, opts: MigrationOptions = {}): Worl
     const aqueous: LiquidPhaseState | undefined = hasAqueous
       ? { solvent: 'water', volumeMl: vol, density: 1, species: aqueousSpecies }
       : undefined
+    const orgVol = Object.entries(organicSpecies).reduce((sum, [id, amount]) => {
+      const legacyEntry = (legacyChemicals as Record<string, { density?: number; molarMass?: number } | undefined>)[id]
+      const density = legacyEntry?.density && legacyEntry.density > 0 ? legacyEntry.density : (id === 'CCl4' ? 1.594 : id === 'CHCl3' ? 1.489 : id === 'C6H6' ? 0.879 : 1.0)
+      const mm = legacyEntry?.molarMass && legacyEntry.molarMass > 0 ? legacyEntry.molarMass : 100
+      return sum + (amount * mm) / (1000 * density)
+    }, 0)
+    const orgDensity = orgVol > 0 ? Object.entries(organicSpecies).reduce((sum, [id, amount]) => {
+      const legacyEntry = (legacyChemicals as Record<string, { density?: number; molarMass?: number } | undefined>)[id]
+      const mm = legacyEntry?.molarMass && legacyEntry.molarMass > 0 ? legacyEntry.molarMass : 100
+      return sum + (amount * mm) / 1000
+    }, 0) / orgVol : 1.0
     const organic: LiquidPhaseState | undefined = hasOrganic
-      ? { solvent: 'organic', volumeMl: 0, density: 1.6, species: organicSpecies }
+      ? { solvent: 'organic', volumeMl: Math.max(0.01, orgVol), density: orgDensity, species: organicSpecies }
       : undefined
     const headspaceMl = Math.max(0, capMl - vol)
     const airMmol = headspaceMl > 0 && temp > -273 ? (headspaceMl * 101.325) / (8.314462618 * (temp + 273.15)) : 0
@@ -290,8 +301,8 @@ export function migrateV1ToV2(input: unknown, opts: MigrationOptions = {}): Worl
     const to = vesselById.get(b)
     if (!from || !to) continue
     const key = asString(item.key)
-    if (key === 'wire') {
-      pushEdge({ id: nextEdgeId(), kind: 'wire', from: { vesselId: from.id, portId: legacyPortId(from, ['probe', 'mouth', 'opening']) }, to: { vesselId: to.id, portId: legacyPortId(to, ['probe', 'mouth', 'opening']) }, sealed: false })
+    if (key === 'wire' || key === 'hose' || key === 'capTube') {
+      pushEdge({ id: nextEdgeId(), kind: 'gas-tube', from: { vesselId: from.id, portId: sourcePort(from) }, to: { vesselId: to.id, portId: targetPort(to) }, sealed: ends[1]?.stopper === true })
     } else {
       pushEdge({ id: nextEdgeId(), kind: 'gas-tube', from: { vesselId: from.id, portId: sourcePort(from) }, to: { vesselId: to.id, portId: targetPort(to) }, sealed: ends[1]?.stopper === true })
     }

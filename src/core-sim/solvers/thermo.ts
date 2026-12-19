@@ -147,7 +147,7 @@ export function heatCapacityJK(vessel: VesselChemState): number {
   return Math.max(30, c)
 }
 
-function coolingCoefficient(vessel: VesselChemState): number {
+export function coolingCoefficient(vessel: VesselChemState): number {
   const vol = (vessel.aqueous?.volumeMl ?? 0) + (vessel.organic?.volumeMl ?? 0)
   if (vol <= 0) return 0.003
   if (vol <= 50) return 0.018
@@ -160,7 +160,7 @@ export function coolingRate(vessel: VesselChemState, ambientC = 25): number {
   return coolingCoefficient(vessel) * Math.max(0, vessel.temperatureC - ambientC)
 }
 
-const CRYSTAL_FORM: Record<string, string> = {
+export const CRYSTAL_FORM: Record<string, string> = {
   KNO3: 'KNO3:s',
   NaNO3: 'NaNO3:s',
   'NH4NO3': 'NH4NO3:s',
@@ -180,6 +180,10 @@ const CRYSTAL_FORM: Record<string, string> = {
   KClO3: 'KClO3:s',
   'Ca(OH)2': 'Ca(OH)2:s',
   NaOH: 'NaOH:s',
+  KOH: 'KOH:s',
+  CuCl2: 'CuCl2:s',
+  C6H12O6: 'C6H12O6',
+  C12H22O11: 'C12H22O11',
   CuSO4_s: 'CuSO4:s',
 }
 
@@ -211,7 +215,7 @@ export function solubilityAt(soluteId: string, tempC: number): number | undefine
   return Math.min(spec.solubility25M * 50, spec.solubility25M * factor)
 }
 
-function crystallizeExcess(vessel: VesselChemState, tempC: number, events: SimEvent[], atMs: number): void {
+export function crystallizeExcess(vessel: VesselChemState, tempC: number, events: SimEvent[], atMs: number): void {
   const aq = vessel.aqueous
   if (!aq || aq.volumeMl <= 0) return
   for (const [id, mmol] of Object.entries(aq.species)) {
@@ -368,7 +372,7 @@ function addDryResidue(vessel: VesselChemState, speciesId: string, mmol: number)
 }
 
 /** Evaporate water/organic solvent from the liquid phases; returns evaporated amounts (mmol). */
-function evaporate(
+export function evaporate(
   vessel: VesselChemState,
   energyJ: number,
   tempC: number,
@@ -556,6 +560,7 @@ export function stepThermo(
       vessel.temperatureC = newT
       if (hasLiquid && vessel.aqueous) crystallizeExcess(vessel, vessel.temperatureC, events, atMs)
     }
+    vessel.temperatureC = Math.max(-273.15, Math.min(3500, vessel.temperatureC))
   }
   if (!heated && vessel.aqueous) crystallizeExcess(vessel, vessel.temperatureC, events, atMs)
   return { events, cracked }

@@ -1,5 +1,6 @@
-export { SupplyPanel } from './SupplyPanel'
-export { InspectorPanel } from './InspectorPanel'
+export { SupplyPanel, SHELF_DROP_EVENT } from './SupplyPanel'
+export { ApparatusArtworkSvg, KitPreviewSvg } from './ApparatusSvg'
+export { InspectorPanel, EmptyVesselView, MultiVesselView, VesselDetailView } from './InspectorPanel'
 export { AddSpeciesDialog, TransferDialog } from './dialogs'
 export type { AddSpeciesDialogProps, TransferDialogProps } from './dialogs'
 export * from './logic'

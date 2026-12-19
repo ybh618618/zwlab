@@ -2,9 +2,19 @@ import { create } from 'zustand'
 import { LabMixer, type Bed, type Cue } from './mixer'
 import { clamp } from './patches'
 
-export { createAudioDirector, cueForEvent, type AudioDirector } from './director'
-export type { Bed, Cue } from './mixer'
-export type { Sound } from './patches'
+export {
+  createAudioDirector,
+  cueForEvent,
+  cuesForEvent,
+  computeWorldBeds,
+  syncWorldBeds,
+  playLabFoley,
+  type AudioDirector,
+  type SpatialContext,
+  type LabFoleyAction,
+} from './director'
+export type { Bed, Cue, Position } from './mixer'
+export type { Sound, LoopKind, PatchOptions } from './patches'
 
 const enabledKey = 'zhiwei.sound.1'
 const volumeKey = 'zhiwei.sound.volume.1'
@@ -96,8 +106,7 @@ function unlock() {
 }
 export function installSound() {
   const gesture = (event: Event) => {
-    if (!event.isTrusted || (event.type === 'pointerdown' && (event as PointerEvent).pointerType !== 'mouse'))
-      return
+    if (!event.isTrusted) return
     unlock()
   }
   for (const type of ['pointerdown', 'pointerup', 'keydown', 'click'])
@@ -111,6 +120,10 @@ export function installSound() {
     pageActive = true
     apply()
   })
+}
+export function getSoundSettings(): { enabled: boolean; volume: number; continuous: boolean } {
+  const { enabled, volume, continuous } = useSound.getState()
+  return { enabled, volume, continuous }
 }
 export function switchSound() {
   const enabled = !useSound.getState().enabled

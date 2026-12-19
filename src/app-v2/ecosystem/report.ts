@@ -5,18 +5,10 @@ import { collectSensorChannels, formatSensorValue, sensorKindSpec } from './sens
 
 export interface ReportLogEntry { atMs?: number; text: string; severity?: string }
 
-export interface ReportTaskInfo {
-  id?: string
-  title: string
-  passed: boolean
-  pending: string[]
-}
-
 export interface ReportInput {
   world: WorldState
   logs?: ReadonlyArray<ReportLogEntry>
   events?: readonly SimEvent[]
-  task?: ReportTaskInfo | null
   generatedAt?: number
   equationSymbols?: V2EquationSymbols
   scientificNotation?: boolean
@@ -216,15 +208,13 @@ export function buildExperimentReport(input: ReportInput): ExperimentReport {
 
   const sections: ReportSection[] = []
 
-  const purpose: string[] = [`实验名称：${worldName}`, `实验时长：${formatClock(world.timeMs)}（模拟时间），时间倍率 ×${world.timeScale}`]
-  if (input.task) {
-    purpose.push(`课程任务：${input.task.title}（${input.task.passed ? '已通过' : '未通过'}）`)
-    if (!input.task.passed && input.task.pending.length) purpose.push(`待完成条件：${input.task.pending.join('；')}`)
-  } else {
-    purpose.push('实验类型：自由探究实验（未设置课程任务）')
-  }
-  if (world.notes?.trim()) purpose.push(`实验备注：${world.notes.trim()}`)
-  sections.push({ heading: '实验目的与任务', lines: purpose })
+  const overview: string[] = [
+    `实验名称：${worldName}`,
+    `实验时长：${formatClock(world.timeMs)}（模拟时间），时间倍率 ×${world.timeScale}`,
+    '实验模式：自由探究实验',
+  ]
+  if (world.notes?.trim()) overview.push(`实验备注：${world.notes.trim()}`)
+  sections.push({ heading: '实验概述', lines: overview })
 
   sections.push({
     heading: '实验器材与试剂',
@@ -248,7 +238,7 @@ export function buildExperimentReport(input: ReportInput): ExperimentReport {
   if (summary.length) procedure.push(`现象事件统计：${summary.join('、')}。`)
   const equations = collectEquations(logs, events, symbols)
   if (equations.length) procedure.push(`涉及的反应方程式：${equations.join('；')}`)
-  sections.push({ heading: '实验步骤与现象记录', lines: procedure })
+  sections.push({ heading: '反应方程式与现象记录', lines: procedure })
 
   const compliance = world.compliance ?? []
   const penalty = compliance.reduce((sum, record) => sum + (record.penalty || 0), 0)
@@ -270,24 +260,14 @@ export function buildExperimentReport(input: ReportInput): ExperimentReport {
         const spec = sensorKindSpec(channel.kind)
         const range = channel.min !== undefined && channel.max !== undefined ? `，范围 ${formatSensorValue(channel.kind, channel.min, scientific)} ~ ${formatSensorValue(channel.kind, channel.max, scientific)}` : ''
         const latest = channel.latest !== undefined ? `，末值 ${formatSensorValue(channel.kind, channel.latest, scientific)}` : ''
-        return `${channel.label}：${channel.count} 个采样点${latest}${range}（${spec.unit || '无量纲'}）`
+        return `${channel.label}：${channel.count} 个数据点${latest}${range}（${spec.unit || '无量纲'}）`
       })
-    : ['未记录传感器数据（可在“传感器”弹窗中开启采样后重新生成报告）。']
+    : ['未记录传感器数据（可在“实时传感器”面板中开启记录后重新生成报告）。']
   sections.push({ heading: '传感器数据', lines: sensorLines })
 
-  const taskLines: string[] = []
-  if (input.task) {
-    taskLines.push(`课程任务：${input.task.title}`)
-    taskLines.push(input.task.passed ? '完成状态：已通过全部验收条件。' : `完成状态：未通过（尚有 ${input.task.pending.length} 项待完成）。`)
-    for (const item of input.task.pending) taskLines.push(`待完成：${item}`)
-  } else {
-    taskLines.push('本实验为自由探究，未设置课程任务。')
-  }
-  sections.push({ heading: '任务完成情况', lines: taskLines })
-
   const conclusion: string[] = []
-  conclusion.push(`本实验共使用 ${world.vessels.length} 件器材，记录 ${logs.length} 条操作、${events.length} 条现象事件、${sampleTotal} 个传感器采样点。`)
-  if (input.task) conclusion.push(input.task.passed ? `课程任务“${input.task.title}”已达成。` : `课程任务“${input.task.title}”尚未全部达成，请根据待完成条件继续探究。`)
+  conclusion.push(`本实验共使用 ${world.vessels.length} 件器材，记录 ${logs.length} 条操作、${events.length} 条现象事件、${sampleTotal} 个传感器数据点。`)
+  if (equations.length) conclusion.push(`观察到的主要化学反应：${equations.join('；')}。`)
   if (compliance.length) conclusion.push(`实验过程中出现 ${compliance.length} 条安全提示，需在下次实验中注意规范操作。`)
   if (world.notes?.trim()) conclusion.push(`实验者备注：${world.notes.trim()}`)
   conclusion.push('（请结合实验现象补充结论、误差分析与改进建议。）')

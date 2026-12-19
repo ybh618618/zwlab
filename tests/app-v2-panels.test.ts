@@ -24,6 +24,11 @@ import {
   GAS_ML_PER_MMOL,
   INDICATOR_CHOICES,
   ION_FILTERS,
+  NB_APPARATUS_CATEGORIES,
+  NB_KIT_CATEGORIES,
+  NB_PHASE_PILLS,
+  NB_QUICK_KITS,
+  NB_REAGENT_CATEGORIES,
   ORGANIC_TOTAL,
   SENSOR_CHOICES,
   SPECIES_GROUPS,
@@ -34,17 +39,22 @@ import {
   amountFieldLabel,
   apparatusCategoryLabel,
   apparatusEntries,
+  bottleKindOf,
   candidateTargets,
   defaultAddForm,
   defaultTransferVolume,
   emptyInspectorHint,
   filterApparatus,
+  filterNbApparatus,
+  filterNbKits,
+  filterNbSpecies,
   filterSpecies,
   filterSummary,
   formatConcentration,
   formatMmol,
   formatVolume,
   nudgeTargets,
+  placeQuickKit,
   planAddSpecies,
   planPour,
   sensorLabel,
@@ -56,6 +66,7 @@ import {
   vesselStatus,
 } from '../src/app-v2/panels/logic'
 import { SupplyPanel } from '../src/app-v2/panels/SupplyPanel'
+import { ApparatusArtworkSvg, KitPreviewSvg } from '../src/app-v2/panels/ApparatusSvg'
 import { EmptyVesselView, InspectorPanel, MultiVesselView, VesselDetailView } from '../src/app-v2/panels/InspectorPanel'
 import { AddSpeciesDialog, TransferDialog } from '../src/app-v2/panels/dialogs'
 
@@ -120,20 +131,19 @@ function addVesselToWorld(world: WorldState, key: string, id: number): WorldStat
 // ---------------------------------------------------------------------------
 
 describe('apparatus shelf (core-sim APPARATUS_SPECS)', () => {
-  it('exposes the full 70-device catalogue with unique keys and category labels', () => {
+  it('exposes the full 77-device catalogue with unique keys and category labels', () => {
     const entries = apparatusEntries()
-    expect(APPARATUS_TOTAL).toBe(70)
-    expect(entries).toHaveLength(70)
-    expect(new Set(entries.map((entry) => entry.key)).size).toBe(70)
-    expect(APPARATUS_TOTAL).toBeGreaterThanOrEqual(69)
+    expect(APPARATUS_TOTAL).toBe(77)
+    expect(entries).toHaveLength(77)
+    expect(new Set(entries.map((entry) => entry.key)).size).toBe(77)
     for (const entry of entries) {
       expect(entry.spec.name.length).toBeGreaterThan(0)
       expect(apparatusCategoryLabel(entry.spec.category)).not.toBe('器材')
     }
     // category chips cover every category with a non-zero count, totals add up
     expect(APPARATUS_CATEGORIES.map((item) => item.id)).toEqual(['all', ...APPARATUS_CATEGORY_ORDER])
-    expect(APPARATUS_CATEGORIES[0].count).toBe(70)
-    expect(APPARATUS_CATEGORIES.slice(1).reduce((sum, item) => sum + item.count, 0)).toBe(70)
+    expect(APPARATUS_CATEGORIES[0].count).toBe(77)
+    expect(APPARATUS_CATEGORIES.slice(1).reduce((sum, item) => sum + item.count, 0)).toBe(77)
     expect(APPARATUS_CATEGORIES.find((item) => item.id === 'container')?.count).toBe(13)
     expect(APPARATUS_CATEGORIES.every((item) => item.count > 0)).toBe(true)
   })
@@ -165,12 +175,12 @@ describe('apparatus shelf (core-sim APPARATUS_SPECS)', () => {
 // ---------------------------------------------------------------------------
 
 describe('reagent shelf (core-sim ALL_SPECIES + searchSpecies)', () => {
-  it('lists all 416 species including the 44 organic / supporting reagents', () => {
-    expect(SPECIES_TOTAL).toBe(416)
-    expect(ALL_SPECIES).toHaveLength(416)
+  it('lists all 420 species including the 44 organic / supporting reagents', () => {
+    expect(SPECIES_TOTAL).toBe(420)
+    expect(ALL_SPECIES).toHaveLength(420)
     expect(ORGANIC_TOTAL).toBe(44)
     expect(ORGANIC_SPECIES).toHaveLength(44)
-    expect(filterSpecies('')).toHaveLength(416)
+    expect(filterSpecies('')).toHaveLength(420)
 
     const organic = filterSpecies('', { phase: 'organic' })
     expect(organic).toHaveLength(44)
@@ -232,7 +242,7 @@ describe('reagent shelf (core-sim ALL_SPECIES + searchSpecies)', () => {
   it('exposes filter metadata for the UI chips', () => {
     const phaseIds = SPECIES_PHASE_FILTERS.map((item) => item.id)
     expect(phaseIds).toEqual(['all', 'organic', 'aq', 'l', 's', 'g', 'org'])
-    expect(SPECIES_PHASE_FILTERS.find((item) => item.id === 'all')?.count).toBe(416)
+    expect(SPECIES_PHASE_FILTERS.find((item) => item.id === 'all')?.count).toBe(420)
     expect(SPECIES_PHASE_FILTERS.find((item) => item.id === 'organic')?.count).toBe(44)
     for (const item of SPECIES_PHASE_FILTERS) expect(item.count).toBeGreaterThan(0)
     expect(SPECIES_GROUPS).toEqual(expect.arrayContaining(['常用', '有机物', '单质', '氧化物', '酸', '碱', '盐', '固体', '气体', '溶液']))
@@ -548,7 +558,12 @@ describe('pour / transfer planning', () => {
     expect(mixedPlan.ok).toBe(true)
     expect(mixedPlan.phase).toBe('aqueous')
     expect(mixedPlan.availableMl).toBeCloseTo(20, 9)
-    expect(mixedPlan.warnings.join()).toContain('优先移出水相')
+    expect(mixedPlan.warnings.join()).toContain('倾倒默认移出水相')
+
+    const ccl4Mixed = addAqueous(addOrganic(vessel('beaker', 4), 30, { CCl4: 2 }), 20, { HCl: 1 })
+    const ccl4Plan = planPour(ccl4Mixed, to, 10)
+    expect(ccl4Plan.ok).toBe(true)
+    expect(ccl4Plan.warnings.join()).toContain('下层')
   })
 
   it('long-neck funnel targets are not capacity-limited (routed to the reactor)', () => {
@@ -852,22 +867,31 @@ function renderDetail(target: WorldVessel, vessels: WorldVessel[], targetId = 0)
 }
 
 describe('panels render without a DOM (react-dom/server smoke tests)', () => {
-  it('SupplyPanel renders the apparatus shelf with all 70 cards, tabs and search box', () => {
+  it('SupplyPanel renders the NB shelf with 3 underline tabs, integrated rail collapse button, SVG glassware cards and search box', () => {
     const html = renderToStaticMarkup(createElement(SupplyPanel))
-    expect(html).toContain('class="v2-supply"')
-    expect(html).toContain('器材与试剂')
+    expect(html).toContain('v2-nbShelf')
+    expect(html).toContain('v2-supply')
+    expect(html).toContain('v2-nbUnderlineTabs')
+    expect(html).toContain('v2-nbCatRail')
     expect(html).toContain('v2-supply-search')
     expect(html).toContain('data-v2-action="supply-tab-apparatus"')
     expect(html).toContain('data-v2-action="supply-tab-reagents"')
-    expect(html).toContain('>416<')
-    expect(html).toContain('>70<')
-    expect(html).toContain('共 70 件器材')
-    expect(html.match(/class="v2-apparatus-card"/g) ?? []).toHaveLength(70)
-    expect(html).toContain('aria-label="添加器材：烧杯"')
+    expect(html).toContain('data-v2-action="supply-tab-kits"')
+    expect(html).toContain('>420<')
+    expect(html).toContain('>77<')
+    expect(html).toContain('>5<')
+    expect(html).toContain('点击或拖入实验台')
+    expect(html).toContain('aria-label="添加仪器：烧杯"')
     expect(html).toContain('data-v2-action="add-apparatus"')
+    expect(html).toContain('v2-nbAppSvg')
+    expect(html).toContain('data-v2-action="supply-category-common"')
     expect(html).toContain('data-v2-action="supply-category-container"')
-    // the reagent tab body is not rendered while the apparatus tab is active
+    // Integrated collapse button lives right at the top of the left vertical category rail.
+    expect(html).toContain('data-v2-action="toggle-shelf"')
+    expect(html).toContain('aria-label="收起器材栏"')
+    // the reagent & kit tab bodies are not rendered while the apparatus tab is active
     expect(html).not.toContain('class="v2-reagent-card"')
+    expect(html).not.toContain('data-v2-action="place-quick-kit"')
   })
 
   it('InspectorPanel renders the empty state with hint and log section', () => {
@@ -938,8 +962,8 @@ describe('panels render without a DOM (react-dom/server smoke tests)', () => {
     expect(html).toContain('aria-label="密封"')
     expect(html).toContain('aria-label="加热"')
     expect(html).toContain('aria-label="摇匀"')
-    expect(html).toContain('aria-label="放出水相"')
-    expect(html).toContain('aria-label="放出有机相"')
+    expect(html).toContain('倒出水相（上层·上口）')
+    expect(html).toContain('放出有机相（下层·下口）')
     expect(html).toContain('aria-label="焰色反应"')
     expect(html).toContain('aria-label="带火星木条检验"')
     expect(html).toContain('aria-label="点燃"')
@@ -967,7 +991,7 @@ describe('panels render without a DOM (react-dom/server smoke tests)', () => {
     expect(html).toMatch(/data-v2-action="inspector-distill"[^>]*disabled/)
     expect(html).not.toMatch(/data-v2-action="inspector-seal"[^>]*disabled/)
     expect(html).not.toMatch(/data-v2-action="inspector-heat"[^>]*disabled/)
-    expect(html).toContain('过滤 / 蒸馏需要一个接收容器')
+    expect(html).toContain('过滤 / 蒸馏需要接收容器')
   })
 
   it('VesselDetailView marks sealed / heating / cracked states', () => {
@@ -1018,19 +1042,19 @@ describe('panels render without a DOM (react-dom/server smoke tests)', () => {
     expect(html).toContain('点选')
   })
 
-  it('AddSpeciesDialog renders the species picker with 416 matching reagents', () => {
+  it('AddSpeciesDialog renders the species picker with 420 matching reagents', () => {
     const html = renderToStaticMarkup(createElement(AddSpeciesDialog, { open: true, onClose: noop }))
     expect(html).toContain('role="dialog"')
-    expect(html).toContain('aria-label="添加试剂"')
-    expect(html).toContain('aria-label="搜索试剂"')
-    expect(html).toContain('共 416 种')
+    expect(html).toContain('aria-label="添加药品"')
+    expect(html).toContain('aria-label="搜索药品"')
+    expect(html).toContain('共 420 种')
     expect(html).toContain('仅显示前 80 种')
     expect(html.match(/class="v2-pickerItem"/g) ?? []).toHaveLength(80)
     expect(html).toContain('aria-label="取消添加"')
     expect(html).toContain('aria-label="确认添加"')
     expect(html).toContain('实验台上还没有容器')
     expect(html).toContain('data-v2-action="add-species-quick-vessel"')
-    expect(html).toContain('支持全部 416 种')
+    expect(html).toContain('data-v2-action="add-species-phase-all"')
     // no species selected yet -> confirm is disabled
     expect(html).toMatch(/data-v2-action="add-species-confirm"[^>]*disabled/)
   })
@@ -1082,7 +1106,7 @@ describe('panels render without a DOM (react-dom/server smoke tests)', () => {
   it('TransferDialog renders source / target pickers, mode switch, volume input and confirm button', () => {
     const html = renderToStaticMarkup(createElement(TransferDialog, { open: true, onClose: noop }))
     expect(html).toContain('role="dialog"')
-    expect(html).toContain('倾倒 / 转移液体')
+    expect(html).toContain('倾倒 / 转移')
     expect(html).toContain('aria-label="源容器"')
     expect(html).toContain('aria-label="目标容器"')
     expect(html).toContain('aria-label="操作方式"')
@@ -1091,12 +1115,163 @@ describe('panels render without a DOM (react-dom/server smoke tests)', () => {
     expect(html).toContain('data-v2-action="transfer-mode-transfer"')
     expect(html).toContain('aria-label="倾倒体积（毫升）"')
     expect(html).toContain('data-v2-action="transfer-quick-all"')
-    expect(html).toContain('aria-label="确认倾倒"')
-    expect(html).toContain('确认倾倒')
+    expect(html).toContain('aria-label="确认转移"')
     expect(html).toContain('aria-label="取消倾倒"')
     expect(html).toContain('实验台上还没有容器')
     // nothing to pour yet -> confirm is disabled
     expect(html).toMatch(/data-v2-action="transfer-confirm"[^>]*disabled/)
     expect(renderToStaticMarkup(createElement(TransferDialog, { open: false, onClose: noop }))).toBe('')
   })
+
+  it('NB shelf categories, phase pills and bottle kinds cover all apparatus & reagents', () => {
+    expect(NB_APPARATUS_CATEGORIES.map((c) => c.id)).toEqual([
+      'common',
+      'container',
+      'heating-support',
+      'measuring',
+      'separation',
+      'gas-connection',
+      'transfer-testing',
+      'electro',
+    ])
+    for (const cat of NB_APPARATUS_CATEGORIES) expect(cat.count).toBeGreaterThan(0)
+    expect(filterNbApparatus('', 'electro').map((e) => e.key)).toEqual(
+      expect.arrayContaining(['electro', 'ammeter', 'voltmeter', 'saltBridge']),
+    )
+    expect(filterNbApparatus('启普', 'common').map((e) => e.key)).toContain('kipp')
+
+    expect(NB_PHASE_PILLS.map((p) => p.id)).toEqual(['all', 'liq', 's', 'g'])
+    expect(NB_REAGENT_CATEGORIES.map((c) => c.id)).toContain('indicators')
+    const solids = filterNbSpecies('', '单质', 's')
+    expect(solids.length).toBeGreaterThan(0)
+    expect(solids.every((s) => s.phase === 's')).toBe(true)
+
+    expect(bottleKindOf(getSpecies('O2')!)).toBe('gas')
+    expect(bottleKindOf(getSpecies('NaCl:s')!)).toBe('wide')
+    expect(bottleKindOf(getSpecies('AgNO3')!)).toBe('amber')
+    expect(bottleKindOf(getSpecies('HCl')!)).toBe('narrow')
+  })
+
+  it('VesselDetailView hides unmeasured readouts when observationMode is enabled', () => {
+    const beaker = fullVessel()
+    const html = renderToStaticMarkup(
+      createElement(VesselDetailView, {
+        vessel: beaker,
+        vessels: [beaker],
+        targetId: 0,
+        setTargetId: noop,
+        heatTarget: '120',
+        setHeatTarget: noop,
+        distillVolume: '50',
+        setDistillVolume: noop,
+        builtInHeat: false,
+        observationMode: true,
+      }),
+    )
+    expect(html).toContain('未测')
+    expect(html).toContain('data-metric="temperature"')
+    expect(html).not.toMatch(/data-metric="temperature"><span>温度<\/span><strong>25 °C<\/strong>/)
+    // Indicator-free acid vessel hides pH in observation mode until probe/indicator is added.
+    const plainAcid = addAqueous(vessel('beaker', 9), 50, { HCl: 5 })
+    const plainHtml = renderToStaticMarkup(
+      createElement(VesselDetailView, {
+        vessel: plainAcid,
+        vessels: [plainAcid],
+        targetId: 0,
+        setTargetId: noop,
+        heatTarget: '120',
+        setHeatTarget: noop,
+        distillVolume: '50',
+        setDistillVolume: noop,
+        builtInHeat: false,
+        observationMode: true,
+      }),
+    )
+    expect(plainHtml).not.toMatch(/data-metric="ph"><span>pH<\/span><strong>1<\/strong>/)
+  })
+
+  it('ApparatusArtworkSvg and KitPreviewSvg render crisp vector illustrations for iconic glassware & kits', () => {
+    for (const key of ['beaker', 'tube', 'flask', 'round', 'buret', 'lamp', 'burner', 'stand', 'tripod', 'mesh', 'sep', 'funnel', 'kipp', 'balance', 'ammeter', 'voltmeter', 'saltBridge', 'cobaltGlass']) {
+      const svg = renderToStaticMarkup(createElement(ApparatusArtworkSvg, { apparatusKey: key, category: 'container' }))
+      expect(svg).toContain('class="v2-nbAppSvg"')
+      expect(svg).toContain('<svg')
+    }
+    for (const kit of NB_QUICK_KITS) {
+      const svg = renderToStaticMarkup(createElement(KitPreviewSvg, { kitId: kit.id }))
+      expect(svg).toContain('class="v2-nbKitSvg"')
+    }
+  })
+
+  it('NB quick-assembly kits filter cleanly and place every apparatus, edge, reagent & sensor against core-sim', () => {
+    expect(NB_QUICK_KITS.map((k) => k.id)).toEqual(['titration', 'heating', 'gas-gen', 'extraction', 'filtration'])
+    expect(NB_KIT_CATEGORIES.map((c) => c.id)).toEqual(['all', 'titration', 'heating', 'gas', 'separation'])
+    expect(filterNbKits('', 'all')).toHaveLength(5)
+    expect(filterNbKits('', 'separation').map((k) => k.id)).toEqual(['extraction', 'filtration'])
+    expect(filterNbKits('滴定', 'all').map((k) => k.id)).toEqual(['titration'])
+
+    const expectedEdges: Record<string, number> = {
+      titration: 3,
+      heating: 3,
+      'gas-gen': 1,
+      extraction: 3,
+      filtration: 4,
+    }
+
+    for (const kit of NB_QUICK_KITS) {
+      let world = createWorld(`kit-${kit.id}`)
+      const result = placeQuickKit(kit.id, {
+        addVessel(key, x = 0, y = 196) {
+          const id = world.sequence + 1
+          const next = applyCommand(world, { type: 'add-vessel', vessel: createVessel(key, id, x, y) })
+          world = next.state
+          return id
+        },
+        connect(edge) {
+          const id = edge.id ?? `edge-${world.graph.edges.length + 1}`
+          const next = applyCommand(world, { type: 'connect-port', edge: { ...edge, id } })
+          world = next.state
+          return true
+        },
+        addSpecies(vesselId, speciesId, opts = {}) {
+          const next = applyCommand(world, storeAddCommand(vesselId, speciesId, opts))
+          world = next.state
+          return true
+        },
+        addIndicator(vesselId, indicator, mmol = 1) {
+          const next = applyCommand(world, { type: 'add-indicator', vesselId, indicator, mmol })
+          world = next.state
+          return true
+        },
+        dispatch(command) {
+          const next = applyCommand(world, command as Command)
+          world = next.state
+          return true
+        },
+      })
+
+      expect(result, kit.id).not.toBeNull()
+      expect(result!.ok, kit.id).toBe(true)
+      expect(world.vessels, kit.id).toHaveLength(kit.vesselCount)
+      expect(result!.connected, kit.id).toBe(expectedEdges[kit.id])
+      expect(world.graph.edges, kit.id).toHaveLength(expectedEdges[kit.id])
+
+      if (kit.id === 'titration') {
+        const buret = world.vessels.find((v) => v.key === 'buret')!
+        const flask = world.vessels.find((v) => v.key === 'flask')!
+        expect(buret.chem.aqueous?.volumeMl).toBeCloseTo(50, 6)
+        expect(flask.chem.aqueous?.volumeMl).toBeCloseTo(25, 6)
+        expect(flask.chem.indicators.phenol).toBeGreaterThan(0)
+        expect(flask.probe).toMatchObject({ kind: 'ph', active: true })
+      }
+      if (kit.id === 'heating') {
+        const beaker = world.vessels.find((v) => v.key === 'beaker')!
+        expect(beaker.chem.aqueous?.volumeMl).toBeCloseTo(80, 6)
+      }
+      if (kit.id === 'extraction') {
+        const sep = world.vessels.find((v) => v.key === 'sep')!
+        expect((sep.chem.aqueous?.volumeMl ?? 0) + (sep.chem.organic?.volumeMl ?? 0)).toBeCloseTo(45, 6)
+      }
+    }
+  })
 })
+
